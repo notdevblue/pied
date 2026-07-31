@@ -65,7 +65,14 @@ export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
   const { loaded, failed } = await loadPlugins(searchDirs);
   await registry.init(loaded, failed);
 
-  const engine = new Engine({ projectDir: opts.projectDir, eventLog: log, registry, config, logger });
+  const engine = new Engine({
+    projectDir: opts.projectDir,
+    eventLog: log,
+    registry,
+    config,
+    logger,
+    pluginDirs: searchDirs,
+  });
   engineRef = engine;
   await engine.init();
 

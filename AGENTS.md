@@ -19,9 +19,14 @@ relative to itself, so it works from any directory and needs no install step.
 Exit codes pass through, which is what makes `./pied doctor --json; echo $?`
 usable in a script.
 
-`doctor` is the entry point for setting this up without a human. It returns a
-`fix.command` for every problem, so the loop is: run it, apply the fixes it
-lists, run it again, until `ok: true`.
+`doctor` is the entry point for setting this up without a human. The loop is:
+run it, apply the fixes it lists, run it again, until `ok: true`.
+
+A `fix.command` is always a command that *changes* something. Checks with no
+corrective command carry no `fix` at all — a broken plugin, a `probe()` that
+threw — and the whole answer is in `detail`. That is deliberate: handing out a
+read-only command like `pied plugin list` as a fix would make the loop run
+forever against an unchanged check, which is worse than a dead end.
 
 **Stop at `automatable: false`.** Those fixes need a browser login, a credential,
 or a decision that changes the project layout. Print the command for the user and
@@ -29,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 89 tests, no network, no real model calls
+npm test                 # 110 tests, no network, no real model calls
 ```
 
 ## The four invariants

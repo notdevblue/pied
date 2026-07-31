@@ -5,11 +5,16 @@ import type { PluginRegistry } from '../plugins/registry.js';
 /**
  * `pied doctor` is written for a machine first.
  *
- * Every non-passing check carries a `fix.command`, so an agent can run
- * diagnose -> fix -> diagnose until `ok`. Checks that a person must perform
- * themselves (browser OAuth, credentials, a multi-gigabyte first sync) are
- * marked `automatable: false` with a reason — that flag is the boundary of
- * unattended setup, and an agent that ignores it will hang on a browser prompt.
+ * An agent runs diagnose -> fix -> diagnose until `ok`, so a `fix.command` must
+ * be a command that *changes* something. A read-only command handed out as a fix
+ * makes that loop non-terminating, which is worse than no fix at all — a dead
+ * end at least stops. Checks with no corrective command therefore carry none,
+ * and say what is wrong in `detail` instead.
+ *
+ * Checks a person must perform themselves (browser OAuth, credentials, a
+ * multi-gigabyte first sync, any policy choice) are marked `automatable: false`
+ * with a reason — that flag is the boundary of unattended setup, and an agent
+ * that ignores it will hang on a browser prompt.
  */
 
 export interface DoctorDeps {
@@ -18,6 +23,8 @@ export interface DoctorDeps {
   readonly projectDir: string;
   readonly vcsDetected?: string;
   readonly configWarnings?: readonly string[];
+  /** Where plugins were looked for. Reported when none were found. */
+  readonly searchPaths?: readonly string[];
 }
 
 const MIN_NODE_MAJOR = 22;
@@ -31,8 +38,9 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     checks.push({
       id: 'config.warning',
       status: 'warn',
-      detail: warning,
-      fix: { command: 'pied schema config', automatable: true },
+      // No fix command: only the user knows what the value was meant to be, and
+      // `pied schema config` would only print the schema again.
+      detail: `${warning} — correct it in pied.config.json (\`pied schema config\` lists the valid keys)`,
     });
   }
 
@@ -42,20 +50,20 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     checks.push({
       id: 'plugins.none',
       status: 'fail',
-      detail: 'no plugins were found in any search path',
-      fix: {
-        command: 'pied plugin list --json',
-        automatable: true,
-      },
+      detail:
+        'no plugins were found in any search path' +
+        (deps.searchPaths?.length ? ` (${deps.searchPaths.join(', ')})` : '') +
+        '; in a source checkout the bundled plugins are built by `npm run build`',
     });
   }
   for (const s of statuses) {
     if (s.status === 'failed') {
+      // The reason is the whole answer here; no command turns a broken plugin
+      // into a working one.
       checks.push({
         id: `plugin.${s.id}.load`,
         status: 'fail',
         detail: s.reason ?? 'failed to load',
-        fix: { command: `pied plugin list --json`, automatable: true },
       });
     }
   }
@@ -67,7 +75,6 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       id: 'provider.none',
       status: 'fail',
       detail: 'no provider plugin loaded, so no agent can be dispatched',
-      fix: { command: 'pied plugin list --json', automatable: true },
     });
   }
   for (const id of providerIds) {
@@ -81,9 +88,9 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         detail: probe.available
           ? `${id} ${probe.version ?? ''}`.trim()
           : `${id} is not usable on this machine`,
-        ...(probe.available
-          ? {}
-          : { fix: { command: `pied plugin list --json`, automatable: true } }),
+        // No fix here on purpose: the adapter's own `issues` below carry the
+        // real ones (install, log in), and a second competing fix would send an
+        // agent down the wrong branch.
       });
       checks.push(...probe.issues);
     } catch (err) {
@@ -91,7 +98,6 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         id: `provider.${id}.probe`,
         status: 'fail',
         detail: `probe() threw: ${err instanceof Error ? err.message : String(err)}`,
-        fix: { command: 'pied plugin list --json', automatable: true },
       });
     }
   }
@@ -117,8 +123,16 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     checks.push({
       id: 'config.defaultProvider',
       status: 'fail',
-      detail: `defaultProvider is "${deps.config.defaultProvider}" but no provider with that id is loaded`,
-      fix: { command: 'pied plugin list --json', automatable: true },
+      detail:
+        `defaultProvider is "${deps.config.defaultProvider}" but no provider with that id is loaded ` +
+        `(loaded: ${providerIds.join(', ')})`,
+      // Not `pied plugin list` — that only reports, so an AI running the
+      // diagnose→fix loop would re-run it forever against an unchanged check.
+      fix: {
+        command: `pied config set defaultProvider ${providerIds[0] ?? '<provider-id>'}`,
+        automatable: false,
+        reason: 'Only the user knows which of the loaded providers they meant.',
+      },
     });
   }
 

@@ -250,7 +250,7 @@ export class PluginRegistry {
           id: `plugin.${pluginId}.doctor`,
           status: 'fail',
           detail: `health check threw: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`,
-          fix: { command: 'pied plugin list --json', automatable: true },
+          // No fix: a plugin bug is not something a command resolves.
         });
       }
     });

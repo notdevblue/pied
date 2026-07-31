@@ -29,7 +29,8 @@ export async function runStandaloneDoctor(
     emit: () => {},
   });
 
-  const { loaded, failed } = await loadPlugins(pluginDirs ?? pluginSearchDirs(projectDir));
+  const searchPaths = pluginDirs ?? pluginSearchDirs(projectDir);
+  const { loaded, failed } = await loadPlugins(searchPaths);
   await registry.init(loaded, failed);
 
   const vcs = await registry.detectVcs(projectDir);
@@ -40,6 +41,7 @@ export async function runStandaloneDoctor(
     projectDir,
     ...(vcs === undefined ? {} : { vcsDetected: vcs.id }),
     configWarnings: warnings,
+    searchPaths,
   });
 
   await registry.dispose();

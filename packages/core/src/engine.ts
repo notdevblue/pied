@@ -57,6 +57,8 @@ export interface EngineOptions {
   readonly config: PiedConfig;
   readonly logger: Logger;
   readonly newId?: () => string;
+  /** Where plugins were looked for. Reported by `doctor` when none were found. */
+  readonly pluginDirs?: readonly string[];
 }
 
 /**
@@ -827,6 +829,7 @@ export class Engine {
       config: this.#opts.config,
       projectDir: this.#opts.projectDir,
       vcsDetected: this.#vcs?.id,
+      ...(this.#opts.pluginDirs ? { searchPaths: this.#opts.pluginDirs } : {}),
     });
   }
 

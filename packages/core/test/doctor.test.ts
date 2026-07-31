@@ -12,6 +12,19 @@ import { PluginRegistry } from '../src/plugins/registry.js';
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'plugins');
 
+/** Pied commands that only report. None of them can ever resolve a check. */
+const READ_ONLY_COMMANDS = [
+  'pied plugin list',
+  'pied plugin validate',
+  'pied schema',
+  'pied doctor',
+  'pied status',
+  'pied config get',
+  'pied config list',
+  'pied logs',
+  'pied attach',
+];
+
 describe('doctor', () => {
   let home: string;
   beforeEach(() => {
@@ -33,18 +46,31 @@ describe('doctor', () => {
     return registry;
   }
 
-  it('gives every non-passing check a fix command', async () => {
-    // This is what makes the diagnose -> fix -> diagnose loop possible for an
-    // agent. A failing check with no fix is a dead end.
+  it('never offers a read-only command as an automatable fix', async () => {
+    // The earlier version of this test demanded a fix on every non-passing
+    // check, and six call sites satisfied it by handing out `pied plugin list`.
+    // An agent looping diagnose -> fix -> diagnose then runs a command that
+    // changes nothing and diagnoses the same failure forever. A dead end is
+    // strictly better than a non-terminating loop, so the invariant is about
+    // honesty, not coverage.
     const report = await runDoctor({
       registry: await registryWithFixtures(),
       config: DEFAULT_CONFIG,
       projectDir: home,
+      searchPaths: [FIXTURES],
     });
     for (const check of report.checks) {
-      if (check.status === 'pass') continue;
-      expect(check.fix, `${check.id} has no fix`).toBeDefined();
-      expect(check.fix!.command.length, check.id).toBeGreaterThan(0);
+      if (!check.fix) {
+        expect(check.detail.length, `${check.id} has neither a fix nor a detail`).toBeGreaterThan(0);
+        continue;
+      }
+      expect(check.fix.command.length, check.id).toBeGreaterThan(0);
+      if (check.fix.automatable) {
+        expect(
+          READ_ONLY_COMMANDS.some((c) => check.fix!.command.startsWith(c)),
+          `${check.id} tells an agent to run "${check.fix.command}", which changes nothing`,
+        ).toBe(false);
+      }
     }
   });
 
@@ -59,6 +85,19 @@ describe('doctor', () => {
         expect(check.fix.reason, `${check.id} is manual but says nothing about why`).toBeTruthy();
       }
     }
+  });
+
+  it('points an unknown defaultProvider at the command that changes it', async () => {
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: { ...DEFAULT_CONFIG, defaultProvider: 'nope' },
+      projectDir: home,
+    });
+    const check = report.checks.find((c) => c.id === 'config.defaultProvider');
+    expect(check?.status).toBe('fail');
+    expect(check?.fix?.command).toMatch(/^pied config set defaultProvider /);
+    // Which provider they meant is a user decision, not a guess.
+    expect(check?.fix?.automatable).toBe(false);
   });
 
   it('fails when a plugin failed to load, and names it', async () => {
