@@ -170,6 +170,7 @@ Rules:
 ```
 ./pied ask "<request>"                 orchestrator splits it into a plan you approve
 ./pied approve-plan <planId>           approve the plan and dispatch its agents
+./pied reject-plan <planId> ["why"]    dismiss a proposal
 ./pied doctor [--json]                 diagnose; works with no daemon running
 ./pied schema config|events|protocol|plugin
 ./pied plugin list [--json]
@@ -211,6 +212,12 @@ call it — an external AI can suggest five agents but not start them.
 
 `parsePlan` throws on a malformed plan instead of skipping the bad task. Telling
 the user five agents are coming when four are is worse than failing.
+
+## What is left
+
+`ROADMAP.md` orders the remaining work and says which parts Pied can run
+itself. The plans under `plans/` are `pied propose --file` inputs — proposing
+one and approving it dispatches the agents that do the work.
 
 ## Current scope
 

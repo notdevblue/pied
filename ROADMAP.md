@@ -1,0 +1,100 @@
+# Roadmap — the rest of Pied, run by Pied
+
+Pied builds Pied now. Commit `cd59a81` is the first change it wrote: a fresh
+worktree provisioned in six seconds, an edit, `npm run typecheck` actually
+executed and passed, the real output reported, published after approval.
+
+So the remaining work is written as **plans Pied can run**, not as a list for a
+person to work through. The files in `plans/` are `pied propose --file` inputs.
+
+```sh
+# once per machine — an agent gets a checkout, not a buildable tree
+pied config set workspace.setup "npm ci"
+
+pied propose --file plans/phase3-mcp-codex.json
+pied approve-plan <planId>          # the human gate; MCP can never call this
+pied status
+pied reject-plan <planId> "not yet" # if you change your mind
+```
+
+Everything below is either **dispatchable** (Pied can do it) or **not**, with the
+reason. That boundary is the same one `pied doctor` draws with
+`automatable: false`, and it exists for the same reason: a machine should stop at
+the edge of what it can honestly do rather than fake its way past it.
+
+---
+
+## Dispatchable
+
+| Plan file | Tasks | Notes |
+|---|---|---|
+| `plans/phase3-mcp-codex.json` | `pied mcp` surface, `provider-codex` | Run together. Each is the other's test — codex proves a provider can be added without touching core, MCP proves CommandBus survives a third surface. |
+| `plans/phase4-ollama.json` | `provider-ollama-via-codex`, `provider-ollama` | via-codex is blocked until `provider-codex` lands. |
+| `plans/phase4-extensions.json` | `ext-url-fetch`, `ext-sentry`, `ext-slack-report`, `plugin scaffold`/`validate` | Four separate packages, so they can all run at once. |
+
+**On overlap.** Tasks in the same plan collide on `package.json` and
+`tsconfig.json` — every new package registers there. That is the expected path,
+not a problem to design around: whichever publishes first puts the others in
+`NEEDS_REBASE`, they sync, re-run their `validateCommand`, and come back for
+approval. `expectedFiles` in each task names those two files on purpose, so the
+overlap is visible before anything is dispatched rather than at merge time.
+
+**On `--validate`.** Every task carries `npm run typecheck && npm test`. Without
+it an agent reports success it never checked; that flag is what makes a report
+mean something. It reaches the agent's first prompt, so it runs before the agent
+calls itself done.
+
+---
+
+## Not dispatchable — and why
+
+These are not harder tasks. They need something an agent in a worktree cannot
+have.
+
+**Verification against a live daemon.** Re-attach after a daemon restart
+(`Engine.#recoverAgents`) is implemented and covered only by a fake provider that
+declares `resume: false` — so the test proves the ORPHANED path and nothing
+about the resume path. Confirming it needs a real Claude session, a `kill -9`,
+and a restart. An agent cannot kill the daemon it is running under.
+
+**Anything behind an interactive credential.** `glab mr create` has never
+actually run; `codex login` and `p4 login` are browser or credential flows.
+`doctor` marks these `automatable: false` and so do we.
+
+**Looking at the browser.** The web SPA renders correctly today, but "does this
+read well" is not a thing an agent can answer. It is also where the
+`approvals is undefined` crash came from — `vite build` does not type-check, so
+the browser is the only place some faults appear.
+
+**Anything that decides what Pied is for.** Whether autonomy mode should ever
+default on, which model each provider should prefer, whether `p4` pool size 4 is
+right. Those are the user's calls.
+
+---
+
+## Known gaps, not yet planned
+
+Small, real, and each one found by using the thing rather than reading it.
+
+- **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
+  `pied prune`.
+- **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps
+  its lease and the diff is readable, but the only exits are `pied discard` or
+  finishing the work by hand.
+- **No global install story.** `./pied` is a committed launcher; there is no
+  `npm i -g` path and no version check between a daemon and a CLI from a
+  different build.
+- **A proposed plan has no expiry.** Reject it or it sits in `status` forever.
+- **`pied propose --file` accepts a bare JSON array with no schema validation.**
+  A typo in a field name is silently dropped rather than refused.
+- **No version check between a daemon and the build a CLI came from.** The
+  daemon holds its plugins in memory, so after `npm run build` it keeps serving
+  the old ones until restarted, with nothing saying so.
+
+---
+
+## Where the state lives
+
+`AGENTS.md` (and its identical copy `CLAUDE.md`) is the contract: four
+invariants, the things that look wrong and are not, and the plugin rules. Read it
+before changing anything here. This file is only the ordering.

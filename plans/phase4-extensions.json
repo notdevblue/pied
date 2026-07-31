@@ -1,0 +1,39 @@
+[
+  {
+    "taskId": "phase4-ext-url-fetch",
+    "title": "ext-url-fetch",
+    "provider": "claude",
+    "validateCommand": "npm run typecheck && npm test",
+    "expectedFiles": ["packages/plugins/ext-url-fetch/**", "package.json", "tsconfig.json"],
+    "instruction": "Add packages/plugins/ext-url-fetch, an extension that lets the orchestrator read a URL when a task references one. Read packages/plugins/README.md first, and ext-gitlab as the reference.\n\nContribute a single orchestrator tool. Its description IS the routing logic — nothing dispatches to a contributed tool, the model picks it from name/description/inputSchema alone, so say WHEN to reach for it (a task mentions a URL, an issue link, a spec page), not just what it does.\n\nFetching is outbound but read-only, so it does not need requestUserApproval. It does need: an allowlist or an explicit config opt-in for which hosts may be fetched, a size cap, a timeout, and text extraction rather than raw HTML. Never send anything from the workspace in the request. Note in the README that the tool reaches only the orchestrator, never workers."
+  },
+  {
+    "taskId": "phase4-ext-sentry",
+    "title": "ext-sentry",
+    "provider": "claude",
+    "validateCommand": "npm run typecheck && npm test",
+    "expectedFiles": ["packages/plugins/ext-sentry/**", "package.json", "tsconfig.json"],
+    "instruction": "Add packages/plugins/ext-sentry so the orchestrator can pull an issue's details when a task names a Sentry issue. Read packages/plugins/README.md and ext-gitlab first.\n\nDeclare the token by NAME in pied.plugin.json secrets — never a value, never in config. Register a doctor check that reports, without throwing, whether the token is present and the org/project are configured; its fix must be automatable:false because only the user can mint a token.\n\nRead-only: fetch issue details and recent events. Do not implement resolving, assigning, or commenting — anything that writes back to Sentry must go through requestUserApproval, and that is out of scope here. Write the tool description as a routing rule: when a task mentions a Sentry issue id or link."
+  },
+  {
+    "taskId": "phase4-ext-slack-report",
+    "title": "ext-slack-report",
+    "provider": "claude",
+    "validateCommand": "npm run typecheck && npm test",
+    "expectedFiles": ["packages/plugins/ext-slack-report/**", "package.json", "tsconfig.json"],
+    "instruction": "Add packages/plugins/ext-slack-report: on onPublished, post a short report to a Slack channel. Read packages/plugins/README.md and ext-gitlab first — ext-gitlab is the exact shape to copy.\n\nThe message is irreversible and outward-facing, so it MUST go through ctx.requestUserApproval and only send on true. A pending approval resolves to false on shutdown; that is deliberate and your code must treat false as 'do not send' rather than retrying.\n\nThe extension must be genuinely optional: publishing has to behave identically with it loaded and not loaded. Add a test that proves the publish flow is unchanged when the extension is absent. Token by name in secrets, channel in config, doctor check for both."
+  },
+  {
+    "taskId": "phase4-plugin-scaffold",
+    "title": "pied plugin scaffold / validate",
+    "provider": "claude",
+    "validateCommand": "npm run typecheck && npm test",
+    "expectedFiles": [
+      "packages/scaffold/**",
+      "packages/cli/src/bin.ts",
+      "package.json",
+      "tsconfig.json"
+    ],
+    "instruction": "Add `pied plugin scaffold --kind provider|vcs|extension --id <id> --out <dir>` and `pied plugin validate <dir>`.\n\nThe scaffold's output must BUILD and PASS TESTS as generated — a skeleton that does not compile is worse than no skeleton. Add a test that scaffolds into a temp dir, compiles it, and loads it through the real plugin loader.\n\n`validate` reports contract violations as structured output in the same shape as DoctorCheck, so the same diagnose/fix loop works on it: a fix.command must be a command that CHANGES something, and violations with no such command carry no fix at all (see the doctor section of AGENTS.md).\n\nGenerate from packages/plugins/README.md's worked examples so the templates and the documentation cannot drift apart."
+  }
+]

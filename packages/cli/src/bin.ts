@@ -49,6 +49,7 @@ work
         [--title T] [--provider P] [--model M] [--validate CMD]
   pied propose --file plan.json   propose a multi-task plan for approval
   pied approve-plan <planId>      approve a proposal and dispatch its agents
+  pied reject-plan <planId> ["<why>"]
   pied answer <agentId> <requestId> "<text>"
   pied allow  <agentId> <requestId>
   pied deny   <agentId> <requestId> ["<why>"]
@@ -303,6 +304,21 @@ async function main(argv: string[]): Promise<number> {
         const result = await client.execute({ type: 'plan.approve', planId });
         if (asJson) emitJson(result);
         else emitLine(`dispatched ${result.agentIds.length} agent(s)`);
+        return 0;
+      }
+
+      // Without this, a plan proposed from a file could only be dismissed from
+      // a browser — and `pied propose --file` is the headless entry point.
+      case 'reject-plan': {
+        const planId = requireArg(positionals[1], 'planId');
+        const reason = positionals[2];
+        await client.execute({
+          type: 'plan.reject',
+          planId,
+          ...(reason === undefined ? {} : { reason }),
+        });
+        if (asJson) emitJson({ ok: true });
+        else emitLine(`rejected ${planId}`);
         return 0;
       }
 

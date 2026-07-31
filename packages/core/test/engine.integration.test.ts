@@ -216,6 +216,11 @@ describe('engine end to end', () => {
     expect(existsSync(join(worktree, 'work-in-progress.txt'))).toBe(true);
     expect(after.workspaceRoot).toBe(worktree);
 
+    // The question it was blocked on died with the session, so it must not
+    // still be offered — `pied status` printed a `pied allow ...` line for it
+    // that could only ever error.
+    expect(after.pending).toHaveLength(0);
+
     // Talking to it fails with an actionable message rather than a null deref.
     await expect(
       second.bus.execute(

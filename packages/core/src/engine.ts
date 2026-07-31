@@ -11,6 +11,7 @@ import type {
 } from '@pied/plugin-api';
 import {
   canTransition,
+  TERMINAL_STATES,
   type AgentState,
   type DomainEvent,
   type Origin,
@@ -174,6 +175,10 @@ export class Engine {
             : { validateCommand: agent.spec.validateCommand }),
         });
         this.#sessions.set(agent.agentId, session);
+        // The state does not change on a successful re-attach, so #transition
+        // does not fire — but the old session's questions died with it just the
+        // same, and offering them again would be offering a dead requestId.
+        this.#cancelPending(agent.agentId, 'the daemon restarted before this was decided');
         void this.#pump(agent.agentId, session);
         this.#logger.info('re-attached agent after restart', { agentId: agent.agentId });
       } catch (err) {
@@ -222,12 +227,44 @@ export class Engine {
       to,
       ...(reason === undefined ? {} : { reason }),
     });
+    if (TERMINAL_STATES.includes(to) || to === 'ORPHANED') {
+      this.#cancelPending(agentId, `the agent ended as ${to} before anyone decided`);
+    }
+
     void this.#registry.notifyStateChange({
       agentId,
       from,
       to,
       at: new Date().toISOString(),
     });
+  }
+
+  /**
+   * Close out questions and permission requests nobody can answer any more.
+   *
+   * A request lives on the Promise its session returned from `canUseTool`. When
+   * that session goes — the agent was discarded, it failed, a restart could not
+   * re-attach it — the Promise goes with it, and any request still outstanding
+   * became unanswerable. Left in the fold they kept showing up in `pied status`
+   * with a `pied allow ...` line next to them that could only ever error.
+   *
+   * Recorded as an explicit denial rather than quietly dropped, for the same
+   * reason a pending outbound approval resolves to `false` on shutdown: a
+   * question nobody answered is not a yes, and the log should say so.
+   */
+  #cancelPending(agentId: string, why: string): void {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent || agent.pending.length === 0) return;
+    for (const request of [...agent.pending]) {
+      this.#emit({
+        type: 'agent.responded',
+        agentId,
+        requestId: request.requestId,
+        response: { type: 'deny', message: why },
+        // Not 'cli': no person decided this, and the log should not imply one did.
+        origin: 'system',
+      });
+    }
   }
 
   // ------------------------------------------------------------------- plans

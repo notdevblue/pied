@@ -1,0 +1,22 @@
+[
+  {
+    "taskId": "phase4-ollama-via-codex",
+    "title": "provider-ollama-via-codex",
+    "provider": "claude",
+    "validateCommand": "npm run typecheck && npm test",
+    "expectedFiles": [
+      "packages/plugins/provider-ollama-via-codex/**",
+      "package.json",
+      "tsconfig.json"
+    ],
+    "instruction": "Add packages/plugins/provider-ollama-via-codex: the codex adapter driven with `--oss --local-provider ollama`.\n\nThis exists to be nearly empty. If it needs more than options plus a probe that checks ollama is up and has at least one model, the codex adapter is not factored right — say so rather than duplicating it. It may depend on provider-codex's published surface but must not reach into core.\n\nprobe() must not throw and must report zero installed models as a doctor issue whose fix is `ollama pull <model>` with automatable:false — which model to pull is the user's choice. This task is blocked until provider-codex exists."
+  },
+  {
+    "taskId": "phase4-ollama-native",
+    "title": "provider-ollama (own loop)",
+    "provider": "claude",
+    "validateCommand": "npm run typecheck && npm test",
+    "expectedFiles": ["packages/plugins/provider-ollama/**", "package.json", "tsconfig.json"],
+    "instruction": "Add packages/plugins/provider-ollama: an agent loop of our own on top of ollama's /api/chat tool calling. Read packages/plugins/README.md and provider-claude first.\n\nSix tools: read, write, edit, glob, grep, bash. Every one of them resolves its path and refuses anything outside the workspace root — resolve and compare, do not pattern-match the string, and remember that a symlink can point out of the tree.\n\nBecause we own this loop, capabilities.guard is 'native' and the gate is the simplest of any provider: run every bash command through the GuardPolicy patterns before executing, emit {kind:'guardDenied'} on a refusal, and tell the model why so it reports back instead of retrying variants.\n\nEmit a session id immediately. Cover the escape attempts with tests: ../ traversal, an absolute path, and a symlink pointing outside the workspace."
+  }
+]
