@@ -3,27 +3,27 @@ import { render } from 'ink-testing-library';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DaemonClient } from '@pied/cli/client';
 import type { ProjectEntry } from '@pied/core';
-import type { Command, StatusSnapshot, TaskSpec } from '@pied/shared';
+import type { Command, DomainEvent, StatusSnapshot, StoredEvent, TaskSpec } from '@pied/shared';
 import { App } from '../src/app.js';
 import type { ClientFactory } from '../src/fleet.js';
 
 /**
  * Drawn, not just typechecked.
  *
- * The layout maths is the part that fails silently: a pane one row taller than
- * the space it was given does not throw, it makes ink drop the top line. These
- * assertions look at the frame the user would see.
+ * Two things here have caught real bugs and survive any layout: the frame must
+ * fit the terminal at several sizes, and no frame may contain SGR 2. The rest
+ * follows the flow a person walks — open, choose a project, type, act on a card.
  */
 
 const ESC = String.fromCharCode(27);
 const ENTER = '\r';
 const CTRL_J = '\n';
-const RIGHT = `${ESC}[C`;
 const DOWN = `${ESC}[B`;
-const TAB = '\t';
+const RIGHT = `${ESC}[C`;
+const FAINT = `${ESC}[2m`;
 
-function spec(taskId: string, title: string): TaskSpec {
-  return { taskId, title, instruction: `do ${taskId}`, provider: 'claude' };
+function spec(taskId: string, title: string, instruction = `do ${taskId}`): TaskSpec {
+  return { taskId, title, instruction, provider: 'claude' };
 }
 
 function entry(name: string, port: number): ProjectEntry {
@@ -32,11 +32,11 @@ function entry(name: string, port: number): ProjectEntry {
 
 const PIED = entry('pied', 4517);
 const VANTAGE = entry('vantage', 4518);
-const DEAD = entry('dead', 4519);
+const DEAD = entry('archive', 4519);
 
 const snapshots: Record<string, StatusSnapshot> = {
   [PIED.dir]: {
-    capacity: { available: null, total: null },
+    capacity: null,
     approvals: [
       {
         approvalId: 'ap-1',
@@ -44,10 +44,12 @@ const snapshots: Record<string, StatusSnapshot> = {
         title: 'post to #eng',
         detail: 'published t-ms8n',
         outboundTo: '#eng',
-        requestedAt: '2026-07-31T09:00:00Z',
+        requestedAt: '09:00',
       },
     ],
-    plans: [{ planId: 'p-77', origin: 'orchestrator', status: 'proposed', tasks: [spec('t1', 'first')] }],
+    plans: [
+      { planId: 'p-77', origin: 'orchestrator', status: 'proposed', tasks: [spec('t1', 'first')] },
+    ],
     agents: [
       {
         agentId: 't-ask',
@@ -57,7 +59,12 @@ const snapshots: Record<string, StatusSnapshot> = {
         state: 'BLOCKED_ON_USER',
         changedFiles: [],
         pending: [
-          { requestId: 'r-1', kind: 'ask', text: 'Which name?', options: ['resolveTarget', 'findTarget'] },
+          {
+            requestId: 'r-1',
+            kind: 'ask',
+            text: 'Which name?',
+            options: ['resolveTarget', 'findTarget'],
+          },
         ],
       },
       {
@@ -71,25 +78,26 @@ const snapshots: Record<string, StatusSnapshot> = {
       },
     ],
   },
-  [VANTAGE.dir]: {
-    capacity: null,
-    approvals: [],
-    plans: [],
-    agents: [
-      {
-        agentId: 't-plan',
-        planId: 'p-9',
-        spec: spec('t-plan', 'split the login work'),
-        kind: 'orchestrator',
-        state: 'RUNNING',
-        changedFiles: [],
-        pending: [],
-      },
-    ],
-  },
+  [VANTAGE.dir]: { capacity: null, approvals: [], plans: [], agents: [] },
 };
 
-/** Every project answers except `dead`, which refuses like a daemon that is down. */
+const events: Record<string, StoredEvent<DomainEvent>[]> = {
+  [PIED.dir]: [
+    {
+      seq: 1,
+      at: 'x',
+      event: {
+        type: 'agent.created',
+        agentId: 'orch',
+        planId: 'p-0',
+        kind: 'orchestrator',
+        spec: spec('orch', 'plan', 'fix the redirect and add a test'),
+      },
+    },
+  ],
+  [VANTAGE.dir]: [],
+};
+
 function factory(calls: { dir: string; command: Command }[]): ClientFactory {
   return (e) =>
     ({
@@ -99,7 +107,8 @@ function factory(calls: { dir: string; command: Command }[]): ClientFactory {
       execute: async (c: Command) => {
         calls.push({ dir: e.dir, command: c });
         if (c.type === 'query.status') return snapshots[e.dir];
-        if (c.type === 'query.events') return { events: [] };
+        if (c.type === 'query.events') return { events: events[e.dir] ?? [] };
+        if (c.type === 'query.diff') return { diff: '--- a\n+++ b\n+one line' };
         return { ok: true };
       },
       onMessage: () => undefined,
@@ -110,10 +119,10 @@ function factory(calls: { dir: string; command: Command }[]): ClientFactory {
 
 const rendered: { unmount: () => void }[] = [];
 
-async function open(calls: { dir: string; command: Command }[] = [], entries = [PIED, VANTAGE, DEAD]) {
+async function open(calls: { dir: string; command: Command }[] = []) {
   const r = render(
     createElement(App, {
-      entries,
+      entries: [PIED, VANTAGE, DEAD],
       startDir: PIED.dir,
       theme: 'dark' as const,
       settings: { theme: 'dark' as const },
@@ -125,7 +134,6 @@ async function open(calls: { dir: string; command: Command }[] = [], entries = [
   return r;
 }
 
-/** ink-testing-library pins columns at 100 and leaves rows unset. */
 function resize(r: { stdout: unknown }, cols: number, rows: number): void {
   const out = r.stdout as NodeJS.EventEmitter;
   Object.defineProperty(out, 'columns', { value: cols, configurable: true });
@@ -134,10 +142,8 @@ function resize(r: { stdout: unknown }, cols: number, rows: number): void {
 }
 
 const ANSI = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
-
-function stripAnsi(s: string): string {
-  return s.replace(ANSI, '');
-}
+const plain = (r: { lastFrame: () => string | undefined }): string =>
+  (r.lastFrame() ?? '').replace(ANSI, '');
 
 async function tick(ms = 30): Promise<void> {
   await new Promise((res) => setTimeout(res, ms));
@@ -151,42 +157,173 @@ async function press(r: { stdin: { write: (s: string) => void } }, ...keys: stri
   }
 }
 
+const type = (r: { stdin: { write: (s: string) => void } }, text: string) =>
+  press(r, ...text.split(''));
+
 afterEach(() => {
   for (const r of rendered.splice(0)) r.unmount();
 });
 
-describe('the frame', () => {
-  it('shows every project, its agents, and the gates pooled above them', async () => {
+describe('opening it', () => {
+  it('starts on the projects list and says what to do', async () => {
     const r = await open();
-    const frame = stripAnsi(r.lastFrame() ?? '');
-    expect(frame).toContain('waiting on you');
-    expect(frame).toContain('post to #eng');
+    const frame = plain(r);
     expect(frame).toContain('pied');
     expect(frame).toContain('vantage');
-    expect(frame).toContain('fix the login redirect');
-    // Which project a gate belongs to has to be on the row, not somewhere else.
-    expect(frame).toMatch(/pied\s+slack/);
+    expect(frame).toContain('archive');
+    expect(frame).toContain('↑↓ choose · ⏎ open · ctrl+c quit');
   });
 
   it('marks a project with no daemon rather than hiding it', async () => {
     const r = await open();
-    const frame = stripAnsi(r.lastFrame() ?? '');
-    expect(frame).toContain('dead');
-    expect(frame).toContain('(off)');
+    expect(plain(r)).toMatch(/archive\s+off/);
   });
 
-  it('counts only connected projects in the header', async () => {
+  it('opens a conversation on enter, with the input asking for words', async () => {
     const r = await open();
-    expect(stripAnsi(r.lastFrame() ?? '')).toContain('2/3 projects');
+    await press(r, ENTER);
+    const frame = plain(r);
+    expect(frame).toContain('fix the redirect and add a test');
+    expect(frame).toContain('what needs doing?');
+    expect(frame).toContain('⏎ send');
+  });
+});
+
+describe('the conversation', () => {
+  it('sends what you type to the orchestrator', async () => {
+    const calls: { dir: string; command: Command }[] = [];
+    const r = await open(calls);
+    await press(r, ENTER);
+    await type(r, 'make the docs match');
+    await press(r, ENTER);
+    expect(calls).toContainEqual({
+      dir: PIED.dir,
+      command: { type: 'plan.request', request: 'make the docs match' },
+    });
+  });
+
+  it('takes several lines, because ctrl+j is not enter', async () => {
+    const calls: { dir: string; command: Command }[] = [];
+    const r = await open(calls);
+    await press(r, ENTER);
+    await press(r, 'a', CTRL_J, 'b', ENTER);
+    expect(calls).toContainEqual({
+      dir: PIED.dir,
+      command: { type: 'plan.request', request: 'a\nb' },
+    });
+  });
+
+  it('shows the command menu the moment a line starts with a slash', async () => {
+    const r = await open();
+    await press(r, ENTER, '/');
+    const frame = plain(r);
+    expect(frame).toContain('/agents');
+    expect(frame).toContain('/theme');
+  });
+
+  it('leaves a slash alone in the middle of a sentence', async () => {
+    const r = await open();
+    await press(r, ENTER);
+    await type(r, 'the a/b test');
+    expect(plain(r)).not.toContain('/projects  switch');
+  });
+});
+
+describe('the gate cards', () => {
+  it('prints its keys on the selected card and nowhere else', async () => {
+    const r = await open();
+    await press(r, ENTER);
+    const frame = plain(r);
+    expect(frame).toContain('⏎ answer this');
+    // Exactly one card is armed, so exactly one key line is on screen.
+    expect(frame.match(/⏎ /g)?.length).toBe(2); // the card's, and the footer's
+  });
+
+  it('answers the question the card belongs to', async () => {
+    const calls: { dir: string; command: Command }[] = [];
+    const r = await open(calls);
+    await press(r, ENTER, ENTER);
+    expect(plain(r)).toContain('answer t-ask >');
+    await type(r, 'resolveTarget');
+    await press(r, ENTER);
+    expect(calls).toContainEqual({
+      dir: PIED.dir,
+      command: { type: 'agent.answer', agentId: 't-ask', requestId: 'r-1', text: 'resolveTarget' },
+    });
   });
 
   /**
-   * The guard for the bug this file was written after.
+   * The card is the confirm.
    *
-   * A pane one row taller than the space it was given does not throw — yoga
-   * silently drops the top line, which showed up as a question block missing
-   * its heading. Counting the frame at several sizes is what catches the next
-   * off-by-one, including the narrow layout where the rail is gone.
+   * It names the files and only answers while it is the selected one, so there
+   * is no separate dialog — but a key must never reach a card the user is not
+   * looking at, which is what this pins down.
+   */
+  it('publishes the card you are on, and only after you move to it', async () => {
+    const calls: { dir: string; command: Command }[] = [];
+    const r = await open(calls);
+    await press(r, ENTER);
+    // Card 1 is the question; enter there opens an answer, it does not publish.
+    await press(r, ENTER);
+    expect(calls.some((c) => c.command.type === 'publish.approve')).toBe(false);
+    expect(plain(r)).toContain('answer t-ask >');
+
+    // The publish card opens a choice row focused on cancel; the same key that
+    // opened it therefore closes it rather than pushing.
+    await press(r, ESC, DOWN, ENTER);
+    expect(plain(r)).toContain('approve publish');
+    await press(r, ENTER);
+    expect(calls.some((c) => c.command.type === 'publish.approve')).toBe(false);
+
+    await press(r, ENTER, RIGHT, RIGHT, RIGHT, ENTER);
+    expect(calls).toContainEqual({
+      dir: PIED.dir,
+      command: { type: 'publish.approve', agentId: 't-pub' },
+    });
+  });
+
+  /**
+   * A message has to be allowed to begin with any character.
+   *
+   * The first cut gave the selected card `x`, `d` and the digits whenever the
+   * input was empty, so those letters could not start a sentence — a hidden
+   * mode. Only enter reaches a card now.
+   */
+  it.each(['x', 'd', '2'])('lets a message start with %s', async (ch) => {
+    const calls: { dir: string; command: Command }[] = [];
+    const r = await open(calls);
+    await press(r, ENTER);
+    await type(r, `${ch}yz`);
+    expect(plain(r)).toContain(`> ${ch}yz`);
+    expect(calls.every((c) => c.command.type.startsWith('query.'))).toBe(true);
+  });
+
+  it('cycles through the queue and says how many are left', async () => {
+    const r = await open();
+    await press(r, ENTER);
+    expect(plain(r)).toContain('card 1/4');
+    await press(r, DOWN);
+    expect(plain(r)).toContain('card 2/4');
+    expect(plain(r)).toContain('⏎ decide');
+  });
+});
+
+describe('the drill-in', () => {
+  it('lists agents and opens one transcript', async () => {
+    const r = await open();
+    await press(r, ENTER);
+    await type(r, '/agents');
+    await press(r, ENTER);
+    expect(plain(r)).toContain('BLOCKED_ON_USER');
+    await press(r, ENTER);
+    expect(plain(r)).toContain('esc back');
+  });
+});
+
+describe('the frame', () => {
+  /**
+   * The guard for the bug this file was written after: a pane one row taller
+   * than the space it was given does not throw, it makes ink drop the top line.
    */
   it.each([
     [100, 24],
@@ -197,149 +334,26 @@ describe('the frame', () => {
     const r = await open();
     resize(r, cols, rows);
     await tick();
-    await press(r, DOWN, DOWN, DOWN);
+    await press(r, ENTER);
     const frame = (r.lastFrame() ?? '').split('\n');
     expect(frame.length).toBeLessThanOrEqual(rows);
-    for (const line of frame) expect(stripAnsi(line).length).toBeLessThanOrEqual(cols);
-  });
-
-  it('draws the question block with its heading, not one line short of it', async () => {
-    const r = await open();
-    await press(r, DOWN, DOWN, DOWN);
-    const frame = stripAnsi(r.lastFrame() ?? '');
-    expect(frame).toContain('question');
-    expect(frame).toContain('Which name?');
-    expect(frame).toContain('1) resolveTarget');
-  });
-
-  it('marks the orchestrator, the way the other two surfaces do', async () => {
-    const r = await open();
-    await press(r, DOWN, DOWN, DOWN, DOWN, DOWN, DOWN);
-    const frame = stripAnsi(r.lastFrame() ?? '');
-    expect(frame).toContain('plan split the login work');
-    expect(frame).toContain('orchestrator');
+    for (const line of frame) expect(line.replace(ANSI, '').length).toBeLessThanOrEqual(cols);
   });
 });
 
 /**
- * Contrast is a promise this file can keep: SGR 2 is what made the old frames
- * hard to read, and its absence is checkable even though a ratio is not.
+ * Contrast is a promise this file can keep: a 7:1 ratio needs a background we
+ * do not know, but SGR 2 is what made the old frames hard to read and its
+ * absence is checkable.
  */
 describe('contrast', () => {
-  const FAINT = `${ESC}[2m`;
-
-  it('never renders faint text', async () => {
+  it('never renders faint text, on any screen', async () => {
     const r = await open();
     expect(r.lastFrame() ?? '').not.toContain(FAINT);
-    await press(r, DOWN, DOWN, DOWN);
+    await press(r, ENTER);
     expect(r.lastFrame() ?? '').not.toContain(FAINT);
-  });
-
-  it('has no faint text in the composer either', async () => {
-    const r = await open();
-    await press(r, 'n');
+    await type(r, '/agents');
+    await press(r, ENTER);
     expect(r.lastFrame() ?? '').not.toContain(FAINT);
-  });
-});
-
-describe('the human gates', () => {
-  it('does not publish on a single keystroke', async () => {
-    const calls: { dir: string; command: Command }[] = [];
-    const r = await open(calls);
-    await press(r, DOWN, DOWN, DOWN, DOWN);
-    await press(r, ENTER);
-    expect(stripAnsi(r.lastFrame() ?? '')).toContain('Publish t-pub');
-
-    // Focus starts on `cancel`, so the same key that opened it closes it.
-    await press(r, ENTER);
-    expect(stripAnsi(r.lastFrame() ?? '')).not.toContain('Publish t-pub');
-    expect(calls.some((c) => c.command.type === 'publish.approve')).toBe(false);
-  });
-
-  it('publishes only after the user moves to the approve choice', async () => {
-    const calls: { dir: string; command: Command }[] = [];
-    const r = await open(calls);
-    await press(r, DOWN, DOWN, DOWN, DOWN);
-    await press(r, ENTER);
-    await press(r, RIGHT, RIGHT);
-    await press(r, ENTER);
-    expect(calls).toContainEqual({
-      dir: PIED.dir,
-      command: { type: 'publish.approve', agentId: 't-pub' },
-    });
-  });
-
-  it('sends the command to the project the row belongs to', async () => {
-    const calls: { dir: string; command: Command }[] = [];
-    const r = await open(calls);
-    await press(r, DOWN, DOWN, DOWN);
-    await press(r, '2');
-    expect(calls).toContainEqual({
-      dir: PIED.dir,
-      command: { type: 'agent.answer', agentId: 't-ask', requestId: 'r-1', text: 'findTarget' },
-    });
-  });
-});
-
-describe('the plan composer', () => {
-  it('opens as its own screen with a project to choose', async () => {
-    const r = await open();
-    await press(r, 'n');
-    const frame = stripAnsi(r.lastFrame() ?? '');
-    expect(frame).toContain('new plan');
-    expect(frame).toContain('project');
-    expect(frame).toContain('What needs doing?');
-    expect(frame).toContain('3 registered, 2 running');
-  });
-
-  it('takes several lines, because ctrl+j is not enter', async () => {
-    const calls: { dir: string; command: Command }[] = [];
-    const r = await open(calls);
-    await press(r, 'n', 'a', CTRL_J, 'b');
-    expect(stripAnsi(r.lastFrame() ?? '')).toContain('a');
-    await press(r, ENTER);
-    expect(calls).toContainEqual({
-      dir: PIED.dir,
-      command: { type: 'plan.request', request: 'a\nb' },
-    });
-  });
-
-  it('sends to whichever project is selected, not to the one under the cursor', async () => {
-    const calls: { dir: string; command: Command }[] = [];
-    const r = await open(calls);
-    await press(r, 'n');
-    await press(r, TAB); // request -> model
-    await press(r, TAB); // model -> project
-    await press(r, RIGHT);
-    await press(r, TAB); // back to request
-    await press(r, 'x');
-    await press(r, ENTER);
-    expect(calls.some((c) => c.command.type === 'plan.request' && c.dir === VANTAGE.dir)).toBe(true);
-  });
-
-  it('will not send an empty request', async () => {
-    const calls: { dir: string; command: Command }[] = [];
-    const r = await open(calls);
-    await press(r, 'n');
-    await press(r, ENTER);
-    expect(stripAnsi(r.lastFrame() ?? '')).toContain('new plan');
-    expect(calls.some((c) => c.command.type === 'plan.request')).toBe(false);
-  });
-});
-
-describe('modes', () => {
-  it('says which agent the next enter answers', async () => {
-    const r = await open();
-    await press(r, DOWN, DOWN, DOWN);
-    await press(r, ENTER);
-    expect(stripAnsi(r.lastFrame() ?? '')).toContain('answer t-ask>');
-  });
-
-  it('will not interrupt an agent that is not running', async () => {
-    const calls: { dir: string; command: Command }[] = [];
-    const r = await open(calls);
-    await press(r, DOWN, DOWN, DOWN);
-    await press(r, ESC);
-    expect(calls.some((c) => c.command.type === 'agent.interrupt')).toBe(false);
   });
 });

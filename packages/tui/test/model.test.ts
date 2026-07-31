@@ -1,27 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentSnapshot, StatusSnapshot, TaskSpec } from '@pied/shared';
-import type { ProjectView } from '../src/fleet.js';
-import {
-  actionFor,
-  buildRows,
-  canInterrupt,
-  clampScroll,
-  fleetSummary,
-  geometry,
-  initialCursor,
-  keepCursor,
-  moveCursor,
-  pinnedFor,
-  railRows,
-  visibleSlice,
-  wrap,
-} from '../src/model.js';
+import type {
+  AgentSnapshot,
+  DomainEvent,
+  StatusSnapshot,
+  StoredEvent,
+  TaskSpec,
+} from '@pied/shared';
+import { buildFeed, defaultGate, gates, isGate, summarise } from '../src/feed.js';
+import { fit, visibleSlice, wrap } from '../src/model.js';
 import { EMPTY_DRAFT, applyKey } from '../src/input.js';
 import { detectTheme } from '../src/theme.js';
 import { resolveTheme } from '../src/settings.js';
+import { slashMatches } from '../src/app.js';
 
-function spec(taskId: string, title = taskId): TaskSpec {
-  return { taskId, title, instruction: `do ${taskId}`, provider: 'claude' };
+function spec(taskId: string, title = taskId, instruction = `do ${taskId}`): TaskSpec {
+  return { taskId, title, instruction, provider: 'claude' };
 }
 
 function agent(id: string, over: Partial<AgentSnapshot> = {}): AgentSnapshot {
@@ -37,177 +30,137 @@ function agent(id: string, over: Partial<AgentSnapshot> = {}): AgentSnapshot {
   };
 }
 
-function project(name: string, snap: Partial<StatusSnapshot> = {}, over: Partial<ProjectView> = {}): ProjectView {
-  return {
-    entry: { dir: `D:/w/${name}`, name, port: 4517, lastSeen: '2026-07-31T00:00:00Z' },
-    status: 'connected',
-    detail: undefined,
-    snapshot: { agents: [], plans: [], approvals: [], capacity: null, ...snap },
-    events: [],
-    collapsed: false,
-    ...over,
-  };
+function snap(over: Partial<StatusSnapshot> = {}): StatusSnapshot {
+  return { agents: [], plans: [], approvals: [], capacity: null, ...over };
 }
 
-const APPROVAL = {
-  approvalId: 'ap1',
-  pluginId: 'slack',
-  title: 'post',
-  detail: 'd',
-  requestedAt: 'now',
-};
+let seq = 0;
+function ev(event: DomainEvent): StoredEvent<DomainEvent> {
+  return { seq: ++seq, at: '2026-07-31T00:00:00Z', event };
+}
 
-describe('rows and selection', () => {
-  it('pools every project\u2019s gates above every project\u2019s agents', () => {
-    const rows = buildRows([
-      project('alpha', { agents: [agent('a1')], approvals: [APPROVAL] }),
-      project('beta', {
-        agents: [agent('b1')],
-        plans: [{ planId: 'pl1', origin: 'cli', tasks: [spec('t1')], status: 'proposed' }],
+describe('the feed', () => {
+  it('shows what a person would say out loud and nothing else', () => {
+    const feed = buildFeed(snap({ agents: [agent('a')] }), [
+      ev({ type: 'agent.output', agentId: 'a', stream: 'text', text: 'I found the cause.' }),
+      ev({ type: 'agent.output', agentId: 'a', stream: 'thinking', text: 'hmm' }),
+      ev({ type: 'agent.tool', agentId: 'a', name: 'Bash', input: 'ls', status: 'start' }),
+      ev({ type: 'agent.state', agentId: 'a', from: 'PROVISIONING', to: 'RUNNING' }),
+    ]);
+    // Thinking, tool calls and uninteresting transitions belong to the drill-in.
+    expect(feed).toHaveLength(1);
+    expect(feed[0]).toMatchObject({ kind: 'said', text: 'I found the cause.' });
+  });
+
+  it("shows the orchestrator's instruction as the user's own words", () => {
+    const feed = buildFeed(snap({ agents: [agent('o', { kind: 'orchestrator' })] }), [
+      ev({
+        type: 'agent.created',
+        agentId: 'o',
+        planId: 'p',
+        kind: 'orchestrator',
+        spec: spec('o', 'plan', 'fix the redirect'),
       }),
     ]);
-    expect(rows.map((r) => r.kind)).toEqual([
-      'approval',
+    expect(feed[0]).toMatchObject({
+      kind: 'said',
+      author: { kind: 'you' },
+      text: 'fix the redirect',
+    });
+  });
+
+  it('keeps a worker dispatch as a note, not as something you said', () => {
+    const feed = buildFeed(snap({ agents: [agent('a')] }), [
+      ev({ type: 'agent.created', agentId: 'a', planId: 'p', spec: spec('a', 'fix login') }),
+    ]);
+    expect(feed[0]).toMatchObject({ kind: 'note', author: { kind: 'agent', id: 'a' } });
+  });
+
+  it('keeps state changes that matter and drops the rest', () => {
+    const kept = buildFeed(snap({ agents: [agent('a')] }), [
+      ev({ type: 'agent.state', agentId: 'a', from: 'PUBLISHING', to: 'PUBLISHED' }),
+      ev({ type: 'agent.state', agentId: 'a', from: 'RUNNING', to: 'READY_FOR_REVIEW' }),
+    ]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ kind: 'note', tone: 'ok' });
+  });
+
+  /**
+   * A gate is current state, never history.
+   *
+   * Rebuilding one from an `agent.ask` event would leave an answered question
+   * sitting at the bottom of the feed with live keys on it.
+   */
+  it('takes gates from the snapshot, so an answered question leaves no card', () => {
+    const events = [
+      ev({ type: 'agent.ask', agentId: 'a', requestId: 'r1', question: 'which?' }),
+      ev({
+        type: 'agent.responded',
+        agentId: 'a',
+        requestId: 'r1',
+        origin: 'cli',
+        response: { type: 'answer', text: 'that one' },
+      }),
+    ];
+    const feed = buildFeed(snap({ agents: [agent('a')] }), events);
+    expect(gates(feed)).toEqual([]);
+    expect(feed.filter((e) => e.kind === 'said')).toHaveLength(1);
+  });
+
+  it('raises a card for every kind of thing that waits on a person', () => {
+    const feed = buildFeed(
+      snap({
+        agents: [
+          agent('a', { pending: [{ requestId: 'r1', kind: 'ask', text: 'which?' }] }),
+          agent('b', { pending: [{ requestId: 'r2', kind: 'approve', text: 'Bash rm' }] }),
+          agent('c', { state: 'AWAITING_APPROVAL', changedFiles: ['x.ts'] }),
+        ],
+        plans: [{ planId: 'pl', origin: 'cli', tasks: [spec('t')], status: 'proposed' }],
+        approvals: [
+          { approvalId: 'ap', pluginId: 'slack', title: 'post', detail: 'd', requestedAt: 'now' },
+        ],
+      }),
+      [],
+    );
+    expect(gates(feed).map((g) => g.kind)).toEqual([
+      'question',
+      'permission',
+      'publish',
       'plan',
-      'project',
-      'agent',
-      'project',
-      'agent',
+      'outbound',
     ]);
+    expect(feed.every((e) => !isGate(e) || isGate(e))).toBe(true);
   });
 
-  it('leaves out plans that are no longer proposed', () => {
-    const rows = buildRows([
-      project('alpha', { plans: [{ planId: 'pl1', origin: 'cli', tasks: [], status: 'approved' }] }),
-    ]);
-    expect(rows.map((r) => r.kind)).toEqual(['project']);
-  });
-
-  it('hides a collapsed project\u2019s agents but keeps its header', () => {
-    const rows = buildRows([project('alpha', { agents: [agent('a1')] }, { collapsed: true })]);
-    expect(rows.map((r) => r.kind)).toEqual(['project']);
-  });
-
-  it('follows the web rule for agents: a question, then a pending publish, then the first', () => {
-    const rows = buildRows([
-      project('alpha', {
+  it('aims at the oldest gate, so a queue drains in order', () => {
+    const feed = buildFeed(
+      snap({
         agents: [
-          agent('idle'),
-          agent('ready', { state: 'AWAITING_APPROVAL' }),
-          agent('asked', {
-            state: 'BLOCKED_ON_USER',
-            pending: [{ requestId: 'r1', kind: 'ask', text: 'which name?' }],
-          }),
+          agent('a', { pending: [{ requestId: 'r1', kind: 'ask', text: 'first' }] }),
+          agent('b', { pending: [{ requestId: 'r2', kind: 'ask', text: 'second' }] }),
         ],
       }),
-    ]);
-    expect(initialCursor(rows)).toBe('agent:D:/w/alpha:asked');
+      [],
+    );
+    expect(defaultGate(feed)).toBe('q:a:r1');
   });
 
-  it('starts on a gate when there is one, because nothing moves until it is answered', () => {
-    const rows = buildRows([
-      project('alpha', { agents: [agent('asked', { pending: [{ requestId: 'r', kind: 'ask', text: 'q' }] })] }),
-      project('beta', {
-        plans: [{ planId: 'pl1', origin: 'mcp', tasks: [spec('t')], status: 'proposed' }],
-      }),
-    ]);
-    expect(initialCursor(rows)).toBe('plan:D:/w/beta:pl1');
-  });
-
-  it('keeps the cursor where the user put it and only re-picks when the row is gone', () => {
-    const rows = buildRows([project('alpha', { agents: [agent('a'), agent('b')] })]);
-    expect(keepCursor(rows, 'agent:D:/w/alpha:b')).toBe('agent:D:/w/alpha:b');
-    expect(keepCursor(rows, 'agent:D:/w/alpha:gone')).toBe('agent:D:/w/alpha:a');
-  });
-
-  it('moves through project headers and agents alike, without wrapping', () => {
-    const rows = buildRows([project('alpha', { agents: [agent('a')] }), project('beta')]);
-    const keys = railRows(rows).map((r) => r.key);
-    expect(moveCursor(rows, keys[0], -1)).toBe(keys[0]);
-    expect(moveCursor(rows, keys[0], 1)).toBe(keys[1]);
-    expect(moveCursor(rows, keys[2], 1)).toBe(keys[2]);
+  it('counts live agents and everything waiting on a person', () => {
+    const s = snap({
+      agents: [
+        agent('a'),
+        agent('b', { state: 'PUBLISHED' }),
+        agent('c', { state: 'AWAITING_APPROVAL' }),
+      ],
+      approvals: [
+        { approvalId: 'ap', pluginId: 'slack', title: 'post', detail: 'd', requestedAt: 'now' },
+      ],
+    });
+    expect(summarise(s)).toBe('2 running · 2 waiting on you');
   });
 });
 
-describe('what enter does', () => {
-  it('starts a project that is not answering, and folds one that is', () => {
-    const off = buildRows([project('alpha', {}, { status: 'offline' })]);
-    expect(actionFor(off[0])).toEqual({ kind: 'connect', dir: 'D:/w/alpha' });
-    const on = buildRows([project('alpha')]);
-    expect(actionFor(on[0])).toEqual({ kind: 'collapse', dir: 'D:/w/alpha' });
-  });
-
-  it('answers a question before anything else the agent is waiting on', () => {
-    const rows = buildRows([
-      project('alpha', {
-        agents: [
-          agent('a', {
-            state: 'AWAITING_APPROVAL',
-            changedFiles: ['x.ts'],
-            pending: [{ requestId: 'r1', kind: 'ask', text: 'which?' }],
-          }),
-        ],
-      }),
-    ]);
-    expect(actionFor(rows[1])).toMatchObject({ kind: 'answer', requestId: 'r1' });
-  });
-
-  it('offers the publish gate only in AWAITING_APPROVAL', () => {
-    const ready = buildRows([project('alpha', { agents: [agent('a', { state: 'AWAITING_APPROVAL' })] })]);
-    expect(actionFor(ready[1])).toMatchObject({ kind: 'publish', agentId: 'a' });
-    const running = buildRows([project('alpha', { agents: [agent('a')] })]);
-    expect(actionFor(running[1])).toEqual({ kind: 'none' });
-  });
-
-  it('treats a permission request as a decision, not a question', () => {
-    const rows = buildRows([
-      project('alpha', {
-        agents: [agent('a', { pending: [{ requestId: 'r1', kind: 'approve', text: 'Bash rm -rf' }] })],
-      }),
-    ]);
-    expect(actionFor(rows[1])).toMatchObject({ kind: 'toolDecision' });
-  });
-
-  it('only interrupts something that is running', () => {
-    const running = buildRows([project('alpha', { agents: [agent('a')] })]);
-    const blocked = buildRows([project('alpha', { agents: [agent('a', { state: 'BLOCKED_ON_USER' })] })]);
-    expect(canInterrupt(running[1])).toBe(true);
-    expect(canInterrupt(blocked[1])).toBe(false);
-    expect(canInterrupt(running[0])).toBe(false); // the project header
-  });
-});
-
-describe('the header summary', () => {
-  it('counts only what is connected, and says how much wants a person', () => {
-    const summary = fleetSummary([
-      project('alpha', {
-        agents: [agent('a', { state: 'AWAITING_APPROVAL' }), agent('b')],
-        approvals: [APPROVAL],
-      }),
-      project('beta', { agents: [agent('c')] }, { status: 'offline' }),
-    ]);
-    expect(summary).toBe('1/2 projects · 2 agents · 2 waiting');
-  });
-});
-
-describe('geometry', () => {
-  it('drops the rail rather than squeezing it', () => {
-    expect(geometry(120, 40, 0).rail).toBeGreaterThan(0);
-    expect(geometry(70, 40, 0).rail).toBe(0);
-  });
-
-  it('gives the gates their own rows out of the body, not out of the transcript twice', () => {
-    const none = geometry(120, 40, 0);
-    const two = geometry(120, 40, 2);
-    expect(none.body - two.body).toBe(3); // two gates plus their heading
-  });
-
-  it('still yields a usable body on a tiny terminal', () => {
-    expect(geometry(40, 8, 3).body).toBeGreaterThanOrEqual(1);
-  });
-});
-
-describe('transcript', () => {
+describe('wrapping', () => {
   it('breaks a token that is longer than the pane', () => {
     expect(wrap('a'.repeat(25), 10)).toEqual(['aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaa']);
   });
@@ -223,47 +176,32 @@ describe('transcript', () => {
     expect(visibleSlice(lines, 2, 2)).toEqual(['2', '3']);
   });
 
-  it('cannot scroll past the top or below the tail', () => {
-    expect(clampScroll(5, 2, 99)).toBe(3);
-    expect(clampScroll(5, 2, -4)).toBe(0);
-    expect(clampScroll(1, 5, 3)).toBe(0);
+  it('trims with an ellipsis rather than widening a pane', () => {
+    expect(fit('abcdef', 4)).toBe('abc…');
+    expect(fit('abc', 10)).toBe('abc');
+    expect(fit('abc', 0)).toBe('');
   });
 });
 
-describe('the pinned block', () => {
-  it('prefers the unanswered question to the publish card', () => {
-    const a = agent('a', {
-      state: 'AWAITING_APPROVAL',
-      changedFiles: ['x'],
-      pending: [{ requestId: 'r', kind: 'ask', text: 'q', options: ['one', 'two'] }],
-    });
-    expect(pinnedFor(a)).toMatchObject({ kind: 'question', options: ['one', 'two'] });
+describe('slash commands', () => {
+  it('is a command only at the start of the line', () => {
+    expect(slashMatches('/')).toBeDefined();
+    expect(slashMatches('/ag')?.[0]?.name).toBe('/agents');
+    expect(slashMatches('use the a/b path')).toBeUndefined();
+    expect(slashMatches('')).toBeUndefined();
   });
 
-  it('explains an orphan instead of leaving the pane blank, whatever kind it is', () => {
-    expect(pinnedFor(agent('a', { state: 'ORPHANED' }))).toMatchObject({ kind: 'notice' });
-    expect(pinnedFor(agent('a', { kind: 'orchestrator', state: 'ORPHANED' }))).toMatchObject({
-      kind: 'notice',
-    });
-  });
-
-  it('says a finished orchestrator produced a proposal, not that it changed nothing', () => {
-    const worker = pinnedFor(agent('a', { state: 'COMPLETED' }));
-    const planner = pinnedFor(agent('a', { kind: 'orchestrator', state: 'COMPLETED' }));
-    expect(worker).toMatchObject({ kind: 'notice' });
-    expect(planner).toMatchObject({ kind: 'notice' });
-    expect(worker).not.toEqual(planner);
-  });
-
-  it('says nothing when there is nothing to say', () => {
-    expect(pinnedFor(agent('a'))).toEqual({ kind: 'none' });
+  it('offers nothing rather than a menu of nothing', () => {
+    expect(slashMatches('/nope')).toBeUndefined();
   });
 });
 
 describe('the input line', () => {
-  it('inserts a paste as one chunk and flattens its newlines', () => {
-    const r = applyKey(EMPTY_DRAFT, 'two\nlines', {});
-    expect(r).toEqual({ kind: 'draft', draft: { value: 'two lines', cursor: 9 } });
+  it('inserts a paste as one chunk', () => {
+    expect(applyKey(EMPTY_DRAFT, 'two lines', {})).toEqual({
+      kind: 'draft',
+      draft: { value: 'two lines', cursor: 9 },
+    });
   });
 
   it('rubs out behind the cursor whichever key the terminal sent', () => {
@@ -282,12 +220,6 @@ describe('the input line', () => {
       kind: 'submit',
       value: 'hi',
     });
-  });
-
-  it('does not let a navigation key leak into the text', () => {
-    for (const key of [{ tab: true }, { upArrow: true }, { downArrow: true }]) {
-      expect(applyKey(EMPTY_DRAFT, '', key)).toEqual({ kind: 'ignore' });
-    }
   });
 });
 

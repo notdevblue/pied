@@ -1,0 +1,479 @@
+import { Box, Text } from 'ink';
+import type { AgentSnapshot, RenderedLine } from '@pied/shared';
+import { agentLabel } from '@pied/shared';
+import type { ProjectView } from './fleet.js';
+import { type Author, type FeedEntry, authorLabel, isGate, summarise } from './feed.js';
+import { CARET, fit, visibleSlice, wrap } from './model.js';
+import { usePalette } from './palette.js';
+import { SPINNER, STATE_LOOK, categoryStyle, toneStyle, type Palette } from './theme.js';
+import type { Draft } from './input.js';
+
+/**
+ * Three screens, each with one obvious thing to do.
+ *
+ * Nothing here uses `dimColor`, and nothing offers a key that is not printed on
+ * the screen at the moment it works — those two rules are what the first
+ * version got wrong.
+ */
+
+const AUTHOR_WIDTH = 8;
+
+export function ProjectsScreen({
+  projects,
+  cursor,
+  rows,
+  cols,
+}: {
+  projects: readonly ProjectView[];
+  cursor: number;
+  rows: number;
+  cols: number;
+}) {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Text bold>pied</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
+      {projects.length === 0 && (
+        <Text>No projects yet. Run any pied command in a project and it appears here.</Text>
+      )}
+      {projects.map((project, i) => {
+        const on = i === cursor;
+        const up = project.status === 'connected';
+        const where = up ? `:${project.entry.port}` : project.status === 'connecting' ? '…' : 'off';
+        return (
+          <Box key={project.entry.dir}>
+            <Text inverse={on} bold={on} color={up ? undefined : p.muted}>
+              {` ${on ? '▸' : ' '} ${fit(project.entry.name, 20).padEnd(20)} ${where.padEnd(6)} `}
+            </Text>
+            <Text color={up ? undefined : p.muted}>
+              {up ? summarise(project.snapshot) : (project.detail ?? 'no daemon running')}
+            </Text>
+          </Box>
+        );
+      })}
+      <Box flexGrow={1} />
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
+      <Text>↑↓ choose · ⏎ open · ctrl+c quit</Text>
+    </Box>
+  );
+}
+
+/**
+ * The project, as a conversation.
+ *
+ * The input is always focused — there is no mode to be in and no letter that
+ * means something other than itself. The only keys are the ones printed on the
+ * selected gate card and in the footer.
+ */
+function footer(answering: boolean, gateCount: number, gateAt: number): string {
+  if (answering) return 'esc cancel the answer · ⏎ send';
+  const base = '⏎ send · ctrl+j newline · / commands · esc back';
+  return gateCount > 1 ? `${base} · ↑↓ card ${gateAt + 1}/${gateCount}` : base;
+}
+
+/**
+ * A decision, opened deliberately.
+ *
+ * It replaces the input rather than sitting beside it, because that is the only
+ * arrangement where a letter can safely mean a choice. Focus starts on the
+ * harmless option, so the key that opened this cannot also complete it.
+ */
+export interface Choice {
+  readonly label: string;
+  readonly danger?: boolean;
+}
+
+export function ChoiceRow({
+  title,
+  choices,
+  focus,
+  width,
+}: {
+  title: string;
+  choices: readonly Choice[];
+  focus: number;
+  width: number;
+}) {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column">
+      <Text color={p.attention} bold>
+        {fit(title, width)}
+      </Text>
+      <Box>
+        {choices.map((c, i) => (
+          <Text key={c.label} inverse={i === focus} bold={i === focus} color={c.danger ? p.danger : undefined}>
+            {` ${c.label} `}
+          </Text>
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
+export function ProjectScreen({
+  project,
+  feed,
+  selected,
+  draft,
+  answerTo,
+  slash,
+  choice,
+  cols,
+  rows,
+  scroll,
+  tick,
+  error,
+}: {
+  project: ProjectView;
+  feed: readonly FeedEntry[];
+  selected: string | undefined;
+  draft: Draft;
+  answerTo: { agentId: string } | undefined;
+  slash: readonly { name: string; help: string }[] | undefined;
+  choice: { title: string; choices: readonly Choice[]; focus: number } | undefined;
+  cols: number;
+  rows: number;
+  scroll: number;
+  tick: number;
+  error: string | undefined;
+}) {
+  const p = usePalette();
+  const width = cols - 2;
+  const inputRows = choice ? 2 : wrap(draft.value, width - 3).length;
+  const menuRows = slash && !choice ? Math.min(slash.length, 6) : 0;
+  // header, rule, rule, prompt(s), footer, and the error line when there is one.
+  const feedHeight = Math.max(
+    3,
+    rows - 4 - Math.max(1, inputRows) - menuRows - (error ? 1 : 0),
+  );
+
+  const gateList = feed.filter(isGate);
+  const gateCount = gateList.length;
+  const gateAt = Math.max(0, gateList.findIndex((g) => g.key === selected));
+  const lines = feed.flatMap((entry) => renderEntry(p, entry, entry.key === selected, width));
+  const behind = Math.min(scroll, Math.max(0, lines.length - feedHeight));
+  const shown = behind > 0 ? feedHeight - 1 : feedHeight;
+
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Box>
+        <Text bold>{fit(project.entry.name, 24)}</Text>
+        <Text>{`  ${summarise(project.snapshot)}`}</Text>
+        <Box flexGrow={1} />
+        <Text color={p.muted}>esc back</Text>
+      </Box>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+
+      <Box flexDirection="column" height={feedHeight}>
+        {lines.length === 0 && <Empty />}
+        {visibleSlice(lines, shown, behind).map((l, i) => (
+          <Text key={i} {...l.style} wrap="truncate">
+            {l.text}
+          </Text>
+        ))}
+        {behind > 0 && <Text color={p.accent}>{`↑ ${behind} earlier`}</Text>}
+      </Box>
+
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+      {error && <Text color={p.danger}>{fit(error, width)}</Text>}
+      {choice ? (
+        <ChoiceRow title={choice.title} choices={choice.choices} focus={choice.focus} width={width} />
+      ) : (
+        <Prompt draft={draft} answerTo={answerTo} width={width} />
+      )}
+      {slash && !choice && <SlashMenu commands={slash} width={width} />}
+      <Text color={p.muted}>
+        {fit(
+          choice ? '←→ choose · ⏎ do it · esc cancel' : footer(answerTo !== undefined, gateCount, gateAt),
+          width,
+        )}
+      </Text>
+    </Box>
+  );
+}
+
+function Empty() {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column">
+      <Text>Nothing has happened in this project yet.</Text>
+      <Text color={p.muted}>
+        Describe what needs doing below. The orchestrator reads the project
+      </Text>
+      <Text color={p.muted}>read-only and comes back with a plan you approve.</Text>
+    </Box>
+  );
+}
+
+function Prompt({
+  draft,
+  answerTo,
+  width,
+}: {
+  draft: Draft;
+  answerTo: { agentId: string } | undefined;
+  width: number;
+}) {
+  const p = usePalette();
+  const prefix = answerTo ? `answer ${answerTo.agentId} >` : '>';
+  const before = draft.value.slice(0, draft.cursor);
+  const after = draft.value.slice(draft.cursor);
+
+  if (draft.value.length === 0) {
+    return (
+      <Box>
+        <Text color={p.accent}>{`${prefix} `}</Text>
+        <Text inverse> </Text>
+        <Text color={p.muted}>
+          {fit(
+            answerTo ? ' your answer' : ' what needs doing? I will split it into a plan you approve',
+            Math.max(1, width - prefix.length - 3),
+          )}
+        </Text>
+      </Box>
+    );
+  }
+  // Wrapped by hand so a long request grows the prompt instead of the frame.
+  const lines = wrap(`${before}${CARET}${after}`, width - prefix.length - 1);
+  return (
+    <Box flexDirection="column">
+      {lines.map((line, i) => (
+        <Box key={i}>
+          <Text color={p.accent}>{i === 0 ? `${prefix} ` : ' '.repeat(prefix.length + 1)}</Text>
+          <CaretLine line={line} />
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+function CaretLine({ line }: { line: string }) {
+  const at = line.indexOf(CARET);
+  if (at === -1) return <Text>{line}</Text>;
+  const after = line.slice(at + 1);
+  return (
+    <Text>
+      {line.slice(0, at)}
+      <Text inverse>{after.slice(0, 1) || ' '}</Text>
+      {after.slice(1)}
+    </Text>
+  );
+}
+
+function SlashMenu({
+  commands,
+  width,
+}: {
+  commands: readonly { name: string; help: string }[];
+  width: number;
+}) {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column">
+      {commands.slice(0, 6).map((c, i) => (
+        <Text key={c.name} color={i === 0 ? p.accent : undefined}>
+          {fit(`  ${c.name.padEnd(12)} ${c.help}`, width)}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+export interface StyledLine {
+  readonly text: string;
+  readonly style: { color?: string; bold?: boolean; italic?: boolean };
+}
+
+/**
+ * One feed entry, wrapped and prefixed.
+ *
+ * A gate prints its own keys, and only while it is the selected one — a key
+ * shown next to a card that will not respond to it is worse than no key.
+ *
+ * Pure, and takes the palette rather than reaching for it: the feed is sliced
+ * for scrolling before anything is drawn, so the line count has to be known
+ * outside a component.
+ */
+export function renderEntry(
+  p: Palette,
+  entry: FeedEntry,
+  selected: boolean,
+  width: number,
+): StyledLine[] {
+  const plain = { color: undefined as string | undefined };
+  const muted = { color: p.muted };
+  const attention = { color: p.attention };
+  const ok = { color: p.ok };
+  const danger = { color: p.danger };
+  const accent = { color: p.accent };
+
+  const mark = selected ? '▸' : ' ';
+  const gutter = (a: Author): string =>
+    `${mark}${fit(authorLabel(a), AUTHOR_WIDTH - 1).padEnd(AUTHOR_WIDTH - 1)}`;
+  const body = width - AUTHOR_WIDTH - 1;
+  const say = (a: Author, text: string, style: StyledLine['style']): StyledLine[] =>
+    wrap(text, body).map((line, i) => ({
+      text: `${i === 0 ? gutter(a) : ' '.repeat(AUTHOR_WIDTH)} ${line}`,
+      style: i === 0 ? { ...style, bold: selected } : { ...style },
+    }));
+
+  switch (entry.kind) {
+    case 'said':
+      return say(entry.author, entry.text, entry.author.kind === 'you' ? accent : plain);
+    case 'note':
+      return say(
+        entry.author,
+        entry.text,
+        entry.tone === 'bad' ? danger : entry.tone === 'ok' ? ok : entry.tone === 'attention' ? attention : muted,
+      );
+    case 'question':
+      return [
+        ...say(entry.author, `? ${entry.text}`, attention),
+        ...(entry.options.length > 0
+          ? [line(`${' '.repeat(AUTHOR_WIDTH)} ${entry.options.map((o, i) => `${i + 1}) ${o}`).join('   ')}`, muted, body)]
+          : []),
+        ...keys(selected, '⏎ answer this', accent),
+      ];
+    case 'permission':
+      return [
+        ...say(entry.author, `? permission: ${entry.detail}`, attention),
+        ...keys(selected, '⏎ decide', accent),
+      ];
+    case 'plan':
+      return [
+        ...say(entry.author, `${entry.tasks.length} task(s) proposed`, attention),
+        ...entry.tasks.map((t) =>
+          line(`${' '.repeat(AUTHOR_WIDTH)}   • ${t.title}  [${t.provider}]`, plain, width),
+        ),
+        ...keys(selected, '⏎ decide', accent),
+      ];
+    case 'publish':
+      return [
+        ...say(entry.author, `ready to publish — ${entry.files.length} file(s)`, attention),
+        ...entry.files.slice(0, 5).map((f) => line(`${' '.repeat(AUTHOR_WIDTH)}   ${f}`, muted, width)),
+        ...keys(selected, '⏎ decide', accent),
+      ];
+    case 'outbound':
+      return [
+        ...say(entry.author, `${entry.title} — ${entry.detail}`, attention),
+        ...(entry.outboundTo
+          ? [line(`${' '.repeat(AUTHOR_WIDTH)}   sends to ${entry.outboundTo}; nothing sent yet`, muted, width)]
+          : []),
+        ...keys(selected, '⏎ decide', accent),
+      ];
+  }
+}
+
+function line(text: string, style: StyledLine['style'], width: number): StyledLine {
+  return { text: fit(text, width), style };
+}
+
+/**
+ * A card's keys, printed only on the card they work on.
+ *
+ * An unselected gate prints nothing: repeating "press up or down" under every
+ * card is noise, and the footer already says how many are queued.
+ */
+function keys(selected: boolean, text: string, on: StyledLine['style']): StyledLine[] {
+  return selected ? [{ text: `${' '.repeat(AUTHOR_WIDTH)} ${text}`, style: { ...on, bold: true } }] : [];
+}
+
+/** The drill-in: one agent's whole transcript, tool calls and all. */
+export function AgentScreen({
+  agent,
+  lines,
+  cols,
+  rows,
+  scroll,
+  tick,
+}: {
+  agent: AgentSnapshot;
+  lines: readonly RenderedLine[];
+  cols: number;
+  rows: number;
+  scroll: number;
+  tick: number;
+}) {
+  const p = usePalette();
+  const look = STATE_LOOK[agent.state];
+  const glyph = agent.state === 'RUNNING' ? (SPINNER[tick % SPINNER.length] ?? '✱') : look.glyph;
+  const height = Math.max(1, rows - 4);
+  const behind = Math.min(scroll, Math.max(0, lines.length - height));
+
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Box>
+        <Text {...toneStyle(p, look.tone)}>{`${glyph} `}</Text>
+        <Text bold>{fit(agentLabel(agent.spec), cols - 12)}</Text>
+        <Box flexGrow={1} />
+        <Text color={p.muted}>esc back</Text>
+      </Box>
+      <Text>
+        {fit(
+          [agent.state, agent.spec.provider, agent.spec.model, agent.agentId]
+            .filter(Boolean)
+            .join(' · '),
+          cols - 2,
+        )}
+      </Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
+      <Box flexDirection="column" height={height}>
+        {visibleSlice(lines, behind > 0 ? height - 1 : height, behind).map((l, i) => (
+          <Text key={i} {...categoryStyle(p, l.category)} wrap="truncate">
+            {l.text}
+          </Text>
+        ))}
+        {behind > 0 && <Text color={p.accent}>{`↑ ${behind} earlier`}</Text>}
+      </Box>
+    </Box>
+  );
+}
+
+/** The `/agents` picker: the list the rail used to be, on demand. */
+export function AgentPicker({
+  agents,
+  cursor,
+  cols,
+  rows,
+  tick,
+}: {
+  agents: readonly AgentSnapshot[];
+  cursor: number;
+  cols: number;
+  rows: number;
+  tick: number;
+}) {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Text bold>agents</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
+      {agents.length === 0 && <Text>No agents in this project yet.</Text>}
+      {agents.map((a, i) => {
+        const look = STATE_LOOK[a.state];
+        const glyph = a.state === 'RUNNING' ? (SPINNER[tick % SPINNER.length] ?? '✱') : look.glyph;
+        const on = i === cursor;
+        return (
+          <Box key={a.agentId}>
+            <Text {...toneStyle(p, look.tone)} inverse={on}>
+              {` ${on ? '▸' : ' '}${glyph} ${fit(a.state, 18).padEnd(18)} `}
+            </Text>
+            <Text inverse={on}>
+              {fit(
+                `${a.kind === 'orchestrator' ? 'plan ' : ''}${agentLabel(a.spec)}`,
+                cols - 26,
+              )}
+            </Text>
+          </Box>
+        );
+      })}
+      <Box flexGrow={1} />
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
+      <Text>↑↓ choose · ⏎ open transcript · esc back</Text>
+    </Box>
+  );
+}
+
+export { AUTHOR_WIDTH };

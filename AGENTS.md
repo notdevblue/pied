@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 191 tests, no network, no real model calls
+npm test                 # 180 tests, no network, no real model calls
 ```
 
 ## The four invariants
@@ -71,7 +71,7 @@ packages/
   shared/       command union, COMMAND_POLICY, domain events, agent states
   core/         event log, projection, plugin host, engine, bus, daemon, doctor
   cli/          pied ... — non-interactive and --json, except `pied tui`
-  tui/          ink dashboard for the terminal; the only surface spanning projects
+  tui/          ink console for the terminal; the only surface spanning projects
   web/          React SPA served by the daemon; an observer that can come and go
   plugins/      bundled plugins, loaded by the same loader as user plugins
 ```
@@ -112,6 +112,20 @@ packages/
   than one.** The cross-project view is assembled in the terminal. Teaching the
   daemon about several projects would mean a projectId on every event or a log
   per project, which reopens the replay model to buy a view.
+- **The TUI has no nav mode, and offers no key it is not printing.** The input
+  is always focused, so every single-letter command became a slash command and
+  a gate card takes only `enter` — which opens a choice row that replaces the
+  input, because that is the only arrangement where a letter can safely mean a
+  choice. The first version gave the selected card `x`, `d` and the digits
+  "while the input is empty", which quietly banned those characters from
+  starting a sentence. A test now pins that a message may begin with any of
+  them.
+- **A project's screen is a conversation, not a dashboard.** The feed carries
+  what a person would say out loud — a request, a proposal, a question, a
+  refusal, a publish — and every tool call and thinking block stays behind
+  `/agents`. Four agents at once stay legible because most of what they do is
+  not worth a line. Gate cards come from the snapshot and never from history,
+  so an answered question leaves no dead card with live keys on it.
 - **The TUI never emits `dimColor`.** That is SGR 2 (faint), which many
   terminals draw at about half the foreground, and it was on every meta line,
   hint and notice — text a person has to read. Anything that must be read is
