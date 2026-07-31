@@ -27,6 +27,8 @@ export type {
 export type {
   PublishResult,
   ReleaseReason,
+  SetupResult,
+  SetupStep,
   Workspace,
   WorkspaceCapacity,
   WorkspaceProvider,

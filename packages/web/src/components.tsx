@@ -1,6 +1,9 @@
 import { useState } from 'react';
-import type { AgentSnapshot, DomainEvent, StoredEvent } from '@pied/shared';
+import type { DoctorReport } from '@pied/plugin-api';
+import type { AgentSnapshot, CommandResults, DomainEvent, StoredEvent } from '@pied/shared';
 import { agentLabel } from './daemon.js';
+
+export type PluginRow = CommandResults['plugin.list']['plugins'][number];
 
 export function AskBox({ onAsk, busy }: { onAsk: (request: string) => void; busy: boolean }) {
   const [text, setText] = useState('');
@@ -271,6 +274,87 @@ export function ApprovalPanel({
         <button className="primary" onClick={onApprove}>
           approve publish
         </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Plugins and diagnostics, in the browser.
+ *
+ * Same data as `pied plugin list` and `pied doctor` — the CLI is the primary
+ * surface for these, so this panel deliberately shows the command that produced
+ * each section rather than inventing its own vocabulary for them.
+ */
+export function SystemPanel({
+  plugins,
+  doctor,
+  onRefresh,
+  onClose,
+}: {
+  plugins: PluginRow[] | undefined;
+  doctor: DoctorReport | undefined;
+  onRefresh: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="diff-overlay" role="dialog">
+      <div className="diff-panel">
+        <header className="row space">
+          <strong>system</strong>
+          <div className="row">
+            <button onClick={onRefresh}>refresh</button>
+            <button className="ghost" onClick={onClose}>
+              close
+            </button>
+          </div>
+        </header>
+
+        <div className="system">
+          <h3>
+            plugins <span className="muted">· pied plugin list</span>
+          </h3>
+          {plugins === undefined ? (
+            <p className="muted">loading…</p>
+          ) : (
+            <ul className="rows">
+              {plugins.map((p) => (
+                <li key={p.id} className={p.status === 'loaded' ? '' : 'bad'}>
+                  <span className="tag">{p.status === 'loaded' ? 'ok' : 'FAIL'}</span>{' '}
+                  <strong>{p.id}</strong> <span className="muted">({p.kind})</span>{' '}
+                  {p.displayName}
+                  {p.reason && <div className="muted why">{p.reason}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <h3>
+            doctor <span className="muted">· pied doctor</span>
+          </h3>
+          {doctor === undefined ? (
+            <p className="muted">loading…</p>
+          ) : (
+            <ul className="rows">
+              {doctor.checks.map((c) => (
+                <li key={c.id} className={c.status === 'fail' ? 'bad' : c.status === 'warn' ? 'warn' : ''}>
+                  <span className="tag">{c.status}</span> <strong>{c.id}</strong>
+                  <div className="muted why">{c.detail}</div>
+                  {c.fix && (
+                    <div className="why">
+                      <code>{c.fix.command}</code>
+                      {!c.fix.automatable && (
+                        // Saying so matters: this is the boundary of what an AI
+                        // may run on the user's behalf.
+                        <span className="muted"> — run this yourself{c.fix.reason ? `: ${c.fix.reason}` : ''}</span>
+                      )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </div>
   );

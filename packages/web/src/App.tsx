@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AgentTab, AskBox, DiffView, TabBar } from './components.js';
+import type { DoctorReport } from '@pied/plugin-api';
+import { AgentTab, AskBox, DiffView, SystemPanel, TabBar, type PluginRow } from './components.js';
 import { eventsForAgent, useDaemon } from './daemon.js';
 
 export default function App() {
@@ -7,6 +8,9 @@ export default function App() {
   const [selected, setSelected] = useState<string | undefined>(undefined);
   const [diff, setDiff] = useState<string | undefined>(undefined);
   const [actionError, setActionError] = useState<string | undefined>(undefined);
+  const [systemOpen, setSystemOpen] = useState(false);
+  const [plugins, setPlugins] = useState<PluginRow[] | undefined>(undefined);
+  const [doctor, setDoctor] = useState<DoctorReport | undefined>(undefined);
 
   // Follow the agent that needs a person: an unanswered question first, then a
   // change waiting to be approved. Otherwise leave the user where they were.
@@ -37,6 +41,21 @@ export default function App() {
 
   const proposals = snapshot.plans.filter((p) => p.status === 'proposed');
 
+  const loadSystem = (): void => {
+    setPlugins(undefined);
+    setDoctor(undefined);
+    run(async () => {
+      const [p, d] = await Promise.all([
+        execute({ type: 'plugin.list' }),
+        execute({ type: 'doctor.run' }),
+      ]);
+      setPlugins([...p.plugins]);
+      setDoctor(d);
+    });
+  };
+
+  const failingPlugins = (plugins ?? []).filter((p) => p.status === 'failed').length;
+
   return (
     <div className="app">
       <header className="top">
@@ -52,6 +71,16 @@ export default function App() {
               : `${snapshot.capacity.available ?? '?'} of ${snapshot.capacity.total} free`}
           </span>
         )}
+        <span className="spacer" />
+        <button
+          className="ghost"
+          onClick={() => {
+            setSystemOpen(true);
+            loadSystem();
+          }}
+        >
+          system{failingPlugins > 0 ? ` (${failingPlugins})` : ''}
+        </button>
       </header>
 
       {error && <div className="banner error">{error}</div>}
@@ -188,6 +217,15 @@ export default function App() {
       )}
 
       {diff !== undefined && <DiffView diff={diff} onClose={() => setDiff(undefined)} />}
+
+      {systemOpen && (
+        <SystemPanel
+          plugins={plugins}
+          doctor={doctor}
+          onRefresh={loadSystem}
+          onClose={() => setSystemOpen(false)}
+        />
+      )}
     </div>
   );
 }

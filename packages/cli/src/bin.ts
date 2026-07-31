@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  ConfigEditError,
   Daemon,
+  configFields,
+  configGet,
+  configSet,
   createRuntime,
+  daemonLogFile,
   loadConfig,
   runStandaloneDoctor,
   schemaFor,
@@ -24,7 +29,11 @@ const HELP = `pied — agent orchestrator
 setup
   pied doctor [--json]            diagnose; every problem carries the next command to run
   pied schema <name>              config | events | protocol | plugin
+  pied config list                every setting, with its type
+  pied config get [path]          effective config, or one value
+  pied config set <path> <value>  e.g. pied config set defaultProvider claude
   pied plugin list [--json]       loaded and failed plugins
+  pied vcs setup                  one-time provisioning (the Perforce pool's first sync)
 
 running
   pied daemon [--port N]          run the daemon in the foreground
@@ -32,6 +41,7 @@ running
   pied events [--since N] [--json]  dump the event log and exit
   pied attach [--since N]         stream the event log as JSONL (runs until killed)
   pied status [--json]            agents, plans, pending questions
+  pied logs [--lines N]           the background daemon's own log
 
 work
   pied ask "<request>"            let the orchestrator split it into a plan you approve
@@ -79,6 +89,7 @@ async function main(argv: string[]): Promise<number> {
       validate: { type: 'string' },
       file: { type: 'string' },
       since: { type: 'string' },
+      lines: { type: 'string' },
       'no-start': { type: 'boolean', default: false },
     },
   });
@@ -106,6 +117,54 @@ async function main(argv: string[]): Promise<number> {
       );
     }
     emitJson(schemaFor(name));
+    return 0;
+  }
+
+  if (cmd === 'config') {
+    // Daemon-free on purpose: `pied doctor` names this as a fix command, and
+    // doctor itself runs before anything is up.
+    const action = positionals[1];
+    if (action === 'set') {
+      const key = requireArg(positionals[2], 'setting');
+      const value = requireArg(positionals[3], 'value');
+      const result = configSet(projectDir, key, value);
+      if (asJson) emitJson(result);
+      else emitLine(`${result.path} = ${JSON.stringify(result.value)}  (${result.file})`);
+      return 0;
+    }
+    if (action === 'get' || action === undefined) {
+      const result = configGet(projectDir, positionals[2]);
+      emitJson(result);
+      return 0;
+    }
+    if (action === 'list') {
+      const fields = configFields(projectDir);
+      if (asJson) {
+        emitJson(Object.fromEntries(fields));
+      } else {
+        for (const [key, spec] of fields) {
+          emitLine(`${key}  (${spec.type})${spec.description ? `\n    ${spec.description}` : ''}`);
+        }
+      }
+      return 0;
+    }
+    throw new CliError(
+      { code: 'usage', message: 'usage: pied config get|set|list [...]' },
+      2,
+    );
+  }
+
+  if (cmd === 'logs') {
+    // Daemon-free: the case you need this in is the daemon failing to start.
+    const path = daemonLogFile();
+    if (!existsSync(path)) {
+      emitLine(`no daemon log yet (${path})`);
+      emitLine('It is written when a command auto-starts the daemon in the background.');
+      return 0;
+    }
+    const lines = Number.parseInt(String(values['lines'] ?? '80'), 10);
+    const all = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+    for (const line of all.slice(-Math.max(1, lines))) emitLine(line);
     return 0;
   }
 
@@ -311,6 +370,20 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
 
+      case 'vcs': {
+        if (positionals[1] !== 'setup') {
+          throw new CliError({ code: 'usage', message: 'usage: pied vcs setup' }, 2);
+        }
+        emitLine('provisioning… a first Perforce sync can take a while.');
+        const result = await client.execute({ type: 'vcs.setup' });
+        if (asJson) emitJson(result);
+        else {
+          for (const s of result.steps) emitLine(`${s.ok ? 'ok  ' : 'FAIL'}  ${s.label}  ${s.detail}`);
+          emitLine(result.ok ? 'setup complete' : 'setup incomplete');
+        }
+        return result.ok ? 0 : 1;
+      }
+
       case 'plugin': {
         if (positionals[1] !== 'list') {
           throw new CliError({ code: 'usage', message: 'usage: pied plugin list' }, 2);
@@ -349,10 +422,22 @@ function requireArg(v: string | undefined, name: string): string {
 // (`!(handle->flags & UV_HANDLE_CLOSING)`), which prints a crash over otherwise
 // correct output. Long-running commands (`daemon`, `attach`) never resolve, so
 // they are unaffected.
+function asCliError(err: unknown): unknown {
+  // Config edits report their own errors; wrap them so every surface emits the
+  // same {code, message, hint} shape.
+  if (err instanceof ConfigEditError) {
+    return new CliError(
+      { code: 'config.invalid', message: err.message, ...(err.hint === undefined ? {} : { hint: err.hint }) },
+      2,
+    );
+  }
+  return err;
+}
+
 main(process.argv.slice(2))
   .then((code) => {
     process.exitCode = code;
   })
   .catch((err: unknown) => {
-    process.exitCode = emitError(err);
+    process.exitCode = emitError(asCliError(err));
   });

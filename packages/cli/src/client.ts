@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import WebSocket from 'ws';
-import { ensureToken } from '@pied/core';
+import { daemonLogFile, ensureToken } from '@pied/core';
 import type {
   ClientMessage,
   Command,
@@ -70,13 +71,29 @@ function daemonEntry(): string {
  * background service. The child is detached so it outlives this process.
  */
 async function autoStartDaemon(host: string, port: number, projectDir: string): Promise<void> {
+  // Keep the output. A detached daemon has no terminal, so discarding stderr
+  // leaves nothing to look at when it misbehaves — and the auto-started one is
+  // exactly the daemon nobody is watching.
+  const logPath = daemonLogFile();
+  mkdirSync(dirname(logPath), { recursive: true });
+  try {
+    // Cheap rotation: a log nobody prunes eventually fills the disk.
+    if (statSync(logPath).size > 5 * 1024 * 1024) {
+      renameSync(logPath, `${logPath}.1`);
+    }
+  } catch {
+    // No log yet.
+  }
+  const log = openSync(logPath, 'a');
+
   const child = spawn(process.execPath, [daemonEntry(), 'daemon'], {
     cwd: projectDir,
     detached: true,
-    stdio: 'ignore',
+    stdio: ['ignore', log, log],
     windowsHide: true,
   });
   child.unref();
+  closeSync(log);
 
   for (let i = 0; i < 60; i++) {
     if (await isUp(host, port)) return;
@@ -85,7 +102,7 @@ async function autoStartDaemon(host: string, port: number, projectDir: string): 
   throw new CliError({
     code: 'daemon.startTimeout',
     message: `daemon did not come up on ${host}:${port} within 15s`,
-    hint: 'Run `pied daemon` in a terminal to see why it is failing to start.',
+    hint: `Check \`pied logs\` (${daemonLogFile()}), or run \`pied daemon\` in a terminal to watch it start.`,
   });
 }
 

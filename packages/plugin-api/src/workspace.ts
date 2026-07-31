@@ -41,7 +41,30 @@ export interface WorkspaceCapacity {
  */
 export type ReleaseReason = 'published' | 'discarded';
 
+export interface SetupStep {
+  readonly label: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+export interface SetupResult {
+  readonly ok: boolean;
+  readonly steps: readonly SetupStep[];
+}
+
 export interface WorkspaceProvider {
+  /**
+   * One-time provisioning, for providers that need it.
+   *
+   * A Perforce pool has to create client workspaces and sync them once, which
+   * on a game depot is tens of gigabytes and many minutes. Doing that lazily
+   * inside the first `acquire` would make the first dispatch look hung, so it is
+   * a separate step the user runs deliberately — `pied vcs setup`.
+   *
+   * Must be idempotent: running it twice finishes the job rather than starting
+   * over.
+   */
+  setup?(): Promise<SetupResult>;
   capacity(): Promise<WorkspaceCapacity>;
   acquire(taskId: string): Promise<Workspace>;
   /** Paths relative to `workspace.root`, POSIX separators. */

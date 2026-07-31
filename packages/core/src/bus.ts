@@ -99,6 +99,8 @@ export class CommandBus {
         return engine.doctor();
       case 'plugin.list':
         return engine.pluginList();
+      case 'vcs.setup':
+        return engine.setupVcs();
     }
   }
 }

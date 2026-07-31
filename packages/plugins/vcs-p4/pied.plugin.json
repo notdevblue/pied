@@ -1,0 +1,30 @@
+{
+  "id": "p4",
+  "kind": "vcs",
+  "apiVersion": 1,
+  "displayName": "Perforce (workspace pool)",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "poolRoot": {
+        "type": "string",
+        "description": "Directory holding one client workspace per slot. Needs room for a full sync per slot."
+      },
+      "poolSize": {
+        "type": "integer",
+        "default": 4,
+        "description": "How many agents can hold a Perforce workspace at once. Extra dispatches queue."
+      },
+      "clientTemplate": {
+        "type": "string",
+        "description": "Existing client to copy the View from. Without it the pool clients get your default view."
+      },
+      "clientPrefix": {
+        "type": "string",
+        "description": "Prefix for generated client names. Defaults to your p4 user name."
+      }
+    }
+  }
+}

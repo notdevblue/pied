@@ -82,7 +82,13 @@ export type Command =
   | { readonly type: 'query.diff'; readonly agentId: string; readonly file?: string }
   | { readonly type: 'query.events'; readonly sinceSeq?: number }
   | { readonly type: 'doctor.run' }
-  | { readonly type: 'plugin.list' };
+  | { readonly type: 'plugin.list' }
+  /**
+   * One-time provisioning for a VCS that needs it — the Perforce pool's first
+   * sync. Long-running and expensive, so it is never triggered as a side effect
+   * of a dispatch.
+   */
+  | { readonly type: 'vcs.setup' };
 
 export type CommandType = Command['type'];
 
@@ -103,6 +109,10 @@ export interface CommandResults {
   'query.diff': { readonly diff: string };
   'query.events': { readonly events: readonly StoredEvent<DomainEvent>[] };
   'doctor.run': DoctorReport;
+  'vcs.setup': {
+    readonly ok: boolean;
+    readonly steps: readonly { readonly label: string; readonly ok: boolean; readonly detail: string }[];
+  };
   'plugin.list': {
     readonly plugins: readonly {
       readonly id: string;
@@ -171,6 +181,9 @@ export const COMMAND_POLICY: Readonly<Record<CommandType, CommandPolicy>> = {
   'query.events': { origins: ALL, humanGate: false },
   'doctor.run': { origins: ALL, humanGate: false },
   'plugin.list': { origins: ALL, humanGate: false },
+  // Provisioning can pull tens of gigabytes and take many minutes. That is a
+  // decision about the user's disk and their working day, not an AI's.
+  'vcs.setup': { origins: ['web', 'cli'], humanGate: true },
 };
 
 export const COMMAND_TYPES = Object.keys(COMMAND_POLICY) as readonly CommandType[];

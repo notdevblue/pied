@@ -30,6 +30,17 @@ export function pluginSearchDirs(projectDir: string): string[] {
   return [bundledPluginsDir(), join(piedHome(), 'plugins'), join(projectDir, '.pied', 'plugins')];
 }
 
+/**
+ * Where an auto-started daemon's stderr goes.
+ *
+ * A detached daemon has no terminal, so without this its logs are discarded and
+ * the only advice available when it misbehaves is "start it by hand and watch" —
+ * which is not advice, it is a missing feature.
+ */
+export function daemonLogFile(): string {
+  return join(piedHome(), 'logs', 'daemon.log');
+}
+
 export function eventLogFile(projectDir: string): string {
   return join(projectDir, '.pied', 'pied.sqlite');
 }

@@ -834,6 +834,30 @@ export class Engine {
     return { plugins: this.#registry.statuses() };
   }
 
+  /** One-time VCS provisioning, for providers that need it (the Perforce pool). */
+  async setupVcs(): Promise<{
+    ok: boolean;
+    steps: readonly { label: string; ok: boolean; detail: string }[];
+  }> {
+    if (!this.#vcs) {
+      throw new EngineError(
+        'vcs.missing',
+        `no vcs plugin claimed ${this.#opts.projectDir}`,
+        'Run `pied doctor --json` to see why.',
+      );
+    }
+    if (!this.#vcs.provider.setup) {
+      return {
+        ok: true,
+        steps: [
+          { label: this.#vcs.id, ok: true, detail: 'this VCS needs no provisioning step' },
+        ],
+      };
+    }
+    const result = await this.#vcs.provider.setup();
+    return { ok: result.ok, steps: result.steps.map((s) => ({ ...s })) };
+  }
+
   /**
    * Extension-initiated outbound approval.
    *
