@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,17 +81,29 @@ async function freePort(): Promise<number> {
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** Set once the temp home exists; read back to check what the TUI wrote. */
+let readRegistry: () => { dir: string }[] = () => [];
+const registered = (): { dir: string }[] => readRegistry();
+
 describe.skipIf(!runnable)('pied tui, in a terminal', () => {
   let home: string;
   let project: string;
   let daemon: ChildProcess;
   let port: number;
   let env: NodeJS.ProcessEnv;
+  /** A second directory, so there is somewhere to add from. */
+  let sibling: string;
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), 'pied-pty-home-'));
     project = mkdtempSync(join(tmpdir(), 'pied-pty-proj-'));
+    sibling = mkdtempSync(join(tmpdir(), 'pied-pty-other-'));
     env = { ...process.env, PIED_HOME: home, PIED_TUI_THEME: 'dark' };
+    readRegistry = () => {
+      const path = join(home, 'projects.json');
+      if (!existsSync(path)) return [];
+      return (JSON.parse(readFileSync(path, 'utf8')) as { projects: { dir: string }[] }).projects;
+    };
 
     // A repository, because that is what the git plugin expects to find.
     writeFileSync(join(project, 'README.md'), '# scratch\n');
@@ -123,7 +135,7 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
 
   afterAll(() => {
     daemon?.kill();
-    for (const dir of [home, project]) {
+    for (const dir of [home, project, sibling]) {
       try {
         rmSync(dir, { recursive: true, force: true });
       } catch {
@@ -185,9 +197,42 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
   it('opens on the project list and says what the keys are', async () => {
     const t = await open();
     try {
-      expect(t.text()).toContain('↑↓ choose · ⏎ open · ctrl+c quit');
+      expect(t.text()).toContain('↑↓ choose · ⏎ open · a add a project · ctrl+c quit');
       // The project it was launched in is registered and listed by name.
-      expect(t.text()).toContain(project.split(/[\\/]/).pop());
+      expect(t.text()).toContain(project.slice(-12));
+    } finally {
+      t.child.kill();
+    }
+  }, 60_000);
+
+  /**
+   * Adding a project by pointing at it.
+   *
+   * The registry only learned about a directory when a command was run inside
+   * it, which is no help for one you are not standing in. Adding must not start
+   * anything either — ten added projects would otherwise be ten node processes.
+   */
+  it('takes a typed path and puts that directory on the list', async () => {
+    const t = await open();
+    try {
+      await t.press('a');
+      expect(t.text()).toContain('add a project');
+
+      // The prompt starts empty, so an absolute path is simply typed.
+      await t.press('/');
+      await t.type(sibling);
+      await t.press(ENTER);
+      // Landed there rather than added blind, so what gets registered is
+      // something the user has looked at.
+      expect(t.text()).toContain(sibling);
+
+      await t.press(ENTER);
+      const after = t.text();
+      expect(after).toContain('⏎ open');
+      // The list column truncates a long name, so the registry is the honest
+      // check that it was added — and that no daemon was started for it.
+      expect(after).toContain('off');
+      expect(registered().map((r) => resolve(r.dir))).toContain(resolve(sibling));
     } finally {
       t.child.kill();
     }

@@ -2,6 +2,7 @@ import { Box, Text } from 'ink';
 import type { AgentSnapshot, RenderedLine } from '@pied/shared';
 import { agentLabel } from '@pied/shared';
 import type { ProjectView } from './fleet.js';
+import { type Columns, type Entry, looksLikeProject } from './browse.js';
 import { type Author, type FeedEntry, authorLabel, isGate, summarise } from './feed.js';
 import { CARET, fit, visibleSlice, wrap } from './model.js';
 import { usePalette } from './palette.js';
@@ -24,11 +25,13 @@ export function ProjectsScreen({
   cursor,
   rows,
   cols,
+  error,
 }: {
   projects: readonly ProjectView[];
   cursor: number;
   rows: number;
   cols: number;
+  error: string | undefined;
 }) {
   const p = usePalette();
   return (
@@ -55,7 +58,8 @@ export function ProjectsScreen({
       })}
       <Box flexGrow={1} />
       <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
-      <Text>↑↓ choose · ⏎ open · ctrl+c quit</Text>
+      {error && <Text color={p.danger}>{fit(error, cols - 2)}</Text>}
+      <Text>↑↓ choose · ⏎ open · a add a project · ctrl+c quit</Text>
     </Box>
   );
 }
@@ -478,3 +482,195 @@ export function AgentPicker({
 }
 
 export { AUTHOR_WIDTH };
+
+/**
+ * The directory picker.
+ *
+ * Three columns, the way a file manager does it: where you came from, where you
+ * are, and what is inside the thing under the cursor — so you can tell a
+ * project from an empty folder without stepping into it. Narrow terminals drop
+ * columns from the left, because the one you are standing in is the one that
+ * matters.
+ */
+export function BrowseScreen({
+  columns,
+  typed,
+  known,
+  cols,
+  rows,
+  error,
+}: {
+  columns: Columns;
+  typed: string | undefined;
+  /** Already registered, so adding it again would be a no-op worth saying. */
+  known: (dir: string) => boolean;
+  cols: number;
+  rows: number;
+  error: string | undefined;
+}) {
+  const p = usePalette();
+  // Counted, not guessed. The error line and the path prompt are each an extra
+  // row, and a body one row too tall makes ink drop the title instead of
+  // complaining — which is how this was found, with the heading gone and
+  // "esc back" stranded on the path line.
+  const chrome =
+    1 + // title
+    1 + // current path
+    2 + // the rules above and below the columns
+    1 + // footer
+    (error ? 1 : 0) +
+    (typed === undefined ? 0 : 1);
+  const height = Math.max(3, rows - chrome);
+  const showParent = cols >= 90;
+  const showPreview = cols >= 64;
+  const gaps = (showParent ? 1 : 0) + (showPreview ? 1 : 0);
+  const width = cols - 2 - gaps * 3;
+  const hereWidth = showParent ? Math.floor(width * 0.4) : showPreview ? Math.floor(width * 0.55) : width;
+  const parentWidth = showParent ? Math.floor(width * 0.25) : 0;
+  const previewWidth = showPreview ? width - hereWidth - parentWidth : 0;
+
+  const here = columns.here.length > 0 ? columns.here : undefined;
+  // ASCII, deliberately. A column is padded to its exact width so the
+  // highlight spans it, and a glyph the terminal draws two cells wide then
+  // overflows by one and folds a blank row in under every marked entry.
+  const marker = (e: Entry): string =>
+    known(e.path) ? '*' : looksLikeProject(e.path) ? '+' : ' ';
+
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Box>
+        <Text bold>add a project</Text>
+        <Box flexGrow={1} />
+        <Text color={p.muted}>esc back</Text>
+      </Box>
+      <Text color={p.accent}>{fit(columns.cwd, cols - 2)}</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
+
+      <Box height={height}>
+        {showParent && (
+          <Column
+            entries={columns.parent}
+            cursor={columns.parentCursor}
+            width={parentWidth}
+            height={height}
+            active={false}
+            marker={() => ' '}
+          />
+        )}
+        {showParent && <Gap height={height} />}
+        <Column
+          entries={columns.here}
+          cursor={columns.cursor}
+          width={hereWidth}
+          height={height}
+          active
+          marker={marker}
+          empty={here === undefined ? 'no subdirectories' : undefined}
+        />
+        {showPreview && <Gap height={height} />}
+        {showPreview && (
+          <Column
+            entries={columns.preview}
+            cursor={-1}
+            width={previewWidth}
+            height={height}
+            active={false}
+            marker={() => ' '}
+            empty={columns.selected ? 'empty' : ''}
+          />
+        )}
+      </Box>
+
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
+      {error && <Text color={p.danger}>{fit(error, cols - 2)}</Text>}
+      {typed === undefined ? (
+        <Text>
+          {fit(
+            `⏎ add ${basenameish(columns.cwd)} · ←→ up/in · ↑↓ move · / path · esc back` +
+              '   (* on the list, + looks like a project)',
+            cols - 2,
+          )}
+        </Text>
+      ) : (
+        <Box>
+          <Text color={p.accent}>{'path> '}</Text>
+          <Text>{fit(typed, cols - 10)}</Text>
+          {typed.length === 0 && (
+            <Text color={p.muted}>{fit(` ${columns.cwd}`, cols - 12)}</Text>
+          )}
+          <Text inverse> </Text>
+        </Box>
+      )}
+      {typed !== undefined && <Text color={p.muted}>tab completes · ⏎ go there · esc back</Text>}
+    </Box>
+  );
+}
+
+function basenameish(dir: string): string {
+  const parts = dir.split(/[\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? dir;
+}
+
+function Gap({ height }: { height: number }) {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column" width={3}>
+      {Array.from({ length: height }, (_, i) => (
+        <Text key={i} color={p.muted}>
+          {' │ '}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+function Column({
+  entries,
+  cursor,
+  width,
+  height,
+  active,
+  marker,
+  empty,
+}: {
+  entries: readonly Entry[];
+  cursor: number;
+  width: number;
+  height: number;
+  active: boolean;
+  marker: (e: Entry) => string;
+  empty?: string;
+}) {
+  const p = usePalette();
+  // Keep the cursor on screen without scrolling for its own sake.
+  const start = Math.max(0, Math.min(entries.length - height, cursor - Math.floor(height / 2)));
+  const shown = entries.slice(Math.max(0, start), Math.max(0, start) + height);
+  if (entries.length === 0) {
+    return (
+      <Box flexDirection="column" width={width}>
+        <Text color={p.muted}>{fit(empty ?? '', width)}</Text>
+      </Box>
+    );
+  }
+  return (
+    <Box flexDirection="column" width={width}>
+      {shown.map((e, i) => {
+        const at = start + i === cursor;
+        // The parent column marks where you came from without taking the
+        // cursor's look: a file manager shows both at once, and only one of
+        // them answers the arrows.
+        const on = active && at;
+        return (
+          <Text
+            key={e.path}
+            inverse={on}
+            bold={at}
+            color={at && !active ? p.accent : e.isDir ? undefined : p.muted}
+          >
+            {fit(`${marker(e)}${e.isDir ? '' : ' '}${e.name}`, width - 1).padEnd(width - 1)}
+          </Text>
+        );
+      })}
+    </Box>
+  );
+}

@@ -27,6 +27,19 @@ const STATUS_DEBOUNCE_MS = 80;
 
 const EMPTY: StatusSnapshot = { agents: [], plans: [], approvals: [], capacity: null };
 
+/**
+ * The message and the advice, not just the message.
+ *
+ * `CliError` carries a `hint` for exactly the failures that read as nonsense
+ * without one — "Unexpected server response: 401" means a daemon is running
+ * there under a different token, which nobody deduces from the number.
+ */
+function explain(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const hint = (err as { hint?: string }).hint;
+  return hint === undefined ? err.message : `${err.message} — ${hint}`;
+}
+
 export type ProjectStatus = 'offline' | 'connecting' | 'connected' | 'failed';
 
 export interface ProjectView {
@@ -148,7 +161,7 @@ export function useFleet(
           // Not an error worth shouting about for a project nobody asked to
           // start — it just means that daemon is not running.
           slot.status = autoStart ? 'failed' : 'offline';
-          slot.detail = err instanceof Error ? err.message : String(err);
+          slot.detail = explain(err);
           slot.client = undefined;
           render();
         });

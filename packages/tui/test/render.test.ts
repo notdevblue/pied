@@ -171,7 +171,7 @@ describe('opening it', () => {
     expect(frame).toContain('pied');
     expect(frame).toContain('vantage');
     expect(frame).toContain('archive');
-    expect(frame).toContain('↑↓ choose · ⏎ open · ctrl+c quit');
+    expect(frame).toContain('↑↓ choose · ⏎ open · a add a project · ctrl+c quit');
   });
 
   it('marks a project with no daemon rather than hiding it', async () => {

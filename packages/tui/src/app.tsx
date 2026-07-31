@@ -1,14 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import type { DoctorReport } from '@pied/plugin-api';
-import type { ProjectEntry } from '@pied/core';
+import { findProject, registerProject, resolvePort, type ProjectEntry } from '@pied/core';
 import type { AgentSnapshot, Command } from '@pied/shared';
 import { type ClientFactory, type ProjectView, useFleet } from './fleet.js';
 import { type FeedEntry, type Gate, buildFeed, defaultGate, gates } from './feed.js';
 import { eventsForAgent, transcriptLines } from './model.js';
 import {
+  type BrowseState,
+  browseKey,
+  columnsFor,
+  startAt,
+} from './browse.js';
+import {
   AgentPicker,
   AgentScreen,
+  BrowseScreen,
   ProjectScreen,
   ProjectsScreen,
   type Choice,
@@ -30,6 +37,7 @@ import { type TuiSettings, saveSettings } from './settings.js';
 
 type Screen =
   | { kind: 'projects' }
+  | { kind: 'browse'; state: BrowseState }
   | { kind: 'project'; dir: string }
   | { kind: 'agents'; dir: string }
   | { kind: 'agent'; dir: string; agentId: string }
@@ -96,7 +104,10 @@ export function App({
   createClient?: ClientFactory;
 }) {
   const { exit } = useApp();
-  const fleet = useFleet(entries, startDir, createClient);
+  // Grows when a project is added from the browser, so the fleet picks it up
+  // without a restart.
+  const [registered, setRegistered] = useState<readonly ProjectEntry[]>(entries);
+  const fleet = useFleet(registered, startDir, createClient);
   const { cols, rows } = useTerminalSize();
 
   const [theme, setTheme] = useState<ThemeName>(initialTheme);
@@ -144,6 +155,29 @@ export function App({
   };
   const exec = (at: string, command: Command): void => {
     run(() => fleet.execute(at, command));
+  };
+
+  /**
+   * Put a directory on the list.
+   *
+   * Registering is all this does — it claims a port and writes the row. No
+   * daemon starts until the project is opened, which keeps "add ten of them"
+   * from spawning ten node processes.
+   */
+  const addProject = (at: string): void => {
+    if (findProject(at)) {
+      setScreen({ kind: 'projects' });
+      setError(`${at} is already on the list`);
+      return;
+    }
+    try {
+      const entry = registerProject(at, resolvePort(at));
+      setRegistered((rs) => [entry, ...rs.filter((r) => r.dir !== entry.dir)]);
+      setScreen({ kind: 'projects' });
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const openProject = (at: string): void => {
@@ -357,11 +391,32 @@ export function App({
     if (screen.kind === 'projects') {
       if (key.upArrow) return setListCursor((c) => Math.max(0, c - 1));
       if (key.downArrow) return setListCursor((c) => Math.min(projects.length - 1, c + 1));
+      // Safe as a bare letter: this screen has no input to type into, and the
+      // footer prints it.
+      if (input === 'a') {
+        setError(undefined);
+        return setScreen({
+          kind: 'browse',
+          state: startAt(projects[listCursor]?.entry.dir ?? startDir),
+        });
+      }
       if (key.return) {
         const chosen = projects[listCursor];
         if (chosen) openProject(chosen.entry.dir);
       }
       return;
+    }
+
+    if (screen.kind === 'browse') {
+      const action = browseKey(screen.state, input, key, Math.max(1, rows - 8));
+      if (action.kind === 'ignore') return;
+      if (action.kind === 'close') return setScreen({ kind: 'projects' });
+      if (action.kind === 'error') return setError(action.message);
+      if (action.kind === 'state') {
+        setError(undefined);
+        return setScreen({ kind: 'browse', state: action.state });
+      }
+      return addProject(action.dir);
     }
 
     if (screen.kind === 'agents') {
@@ -509,6 +564,19 @@ function renderScreen(p: {
         cursor={p.listCursor}
         cols={p.cols}
         rows={p.rows}
+        error={p.error}
+      />
+    );
+  }
+  if (s.kind === 'browse') {
+    return (
+      <BrowseScreen
+        columns={columnsFor(s.state)}
+        typed={s.state.typed}
+        known={(dir) => p.projects.some((x) => x.entry.dir === dir)}
+        cols={p.cols}
+        rows={p.rows}
+        error={p.error}
       />
     );
   }

@@ -103,10 +103,9 @@ Small, real, and each one found by using the thing rather than reading it.
 - **Nothing prunes the project registry on its own.** `pied project forget`
   removes one by hand, but a deleted checkout keeps its row and its reserved
   port until somebody notices it is gone.
-- **The TUI cannot start a project that has never been registered.** It lists
-  what the registry knows, and a directory only gets there once a command that
-  opens a socket has run in it — so a new checkout needs one `pied tui` (or
-  `status`, or `plan`) from inside it before it appears anywhere else.
+- **A project added in the TUI is not checked for anything.** The browser marks
+  what looks like a repository, but `enter` registers whatever directory you are
+  standing in; `pied doctor` is still where you find out it has no VCS.
 - **No global install story.** `./pied` is a committed launcher; there is no
   `npm i -g` path and no version check between a daemon and a CLI from a
   different build.

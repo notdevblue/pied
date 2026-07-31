@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 190 tests, no network, no real model calls
+npm test                 # 206 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal
@@ -115,7 +115,9 @@ packages/
   opens a socket runs in it — claiming a port *is* the registration, so the
   commands that never need one (`schema`, `config`, `logs`, `doctor`,
   `project`) deliberately only read. Otherwise `pied schema config` run in a
-  scratch folder would reserve 4517 for a place nobody works.
+  scratch folder would reserve 4517 for a place nobody works. The TUI can also
+  add one by browsing to it, which registers without starting anything: ten
+  added projects must not be ten node processes.
   The registry holds reservations, not claims about what is running:
   whether a daemon is up is answered by asking it and by nothing else, because a
   pid or a live flag in that file is a cache that goes stale the first time a
