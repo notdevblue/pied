@@ -171,7 +171,7 @@ describe('opening it', () => {
     expect(frame).toContain('pied');
     expect(frame).toContain('vantage');
     expect(frame).toContain('archive');
-    expect(frame).toContain('↑↓ choose · ⏎ open · a add a project · ctrl+c quit');
+    expect(frame).toContain('↑↓ choose · ⏎ open · a add · x remove · ctrl+c quit');
   });
 
   it('marks a project with no daemon rather than hiding it', async () => {
@@ -347,6 +347,21 @@ describe('when the daemon is not there', () => {
     expect(frame).toContain('⏎ try again · esc back');
     // And it does not pretend there is somewhere to type.
     expect(frame).not.toContain('what needs doing?');
+  });
+});
+
+describe('removing a project', () => {
+  it('confirms first, and says the history is not what is going away', async () => {
+    const r = await open();
+    await press(r, 'x');
+    const frame = plain(r);
+    expect(frame).toContain('Remove pied from the list?');
+    expect(frame).toContain('stays where it is');
+    // Focus starts on cancel, so the key that opened it closes it.
+    expect(frame).toContain('cancel');
+    await press(r, ENTER);
+    expect(plain(r)).not.toContain('Remove pied from the list?');
+    expect(plain(r)).toContain('pied');
   });
 });
 

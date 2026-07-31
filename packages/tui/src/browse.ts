@@ -214,9 +214,15 @@ export function browseKey(
     return { kind: 'state', state: { cwd: target.path, cursor: 0, typed: undefined } };
   }
 
-  // Enter adds the directory you are looking at, not the one you are on top of:
-  // you step into a project to see it is the right one, then add it.
-  if (key.return) return { kind: 'add', dir: state.cwd };
+  // Enter takes the highlighted row, which is what a cursor in the middle
+  // column has to mean. The first cut added the directory you were standing in
+  // instead — defensible on its own and baffling next to a highlight sitting on
+  // something else. The preview column already shows what is inside it, so
+  // there is nothing to step in for.
+  //
+  // With nothing to highlight there is one thing enter could mean, so it means
+  // that: add where you are.
+  if (key.return) return { kind: 'add', dir: here[state.cursor]?.path ?? state.cwd };
   return { kind: 'ignore' };
 }
 

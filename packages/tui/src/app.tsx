@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import type { DoctorReport } from '@pied/plugin-api';
-import { findProject, registerProject, resolvePort, type ProjectEntry } from '@pied/core';
+import {
+  findProject,
+  forgetProject,
+  registerProject,
+  resolvePort,
+  type ProjectEntry,
+} from '@pied/core';
 import type { AgentSnapshot, Command } from '@pied/shared';
 import { type ClientFactory, type ProjectView, useFleet } from './fleet.js';
 import { type FeedEntry, type Gate, buildFeed, defaultGate, gates } from './feed.js';
@@ -185,6 +191,38 @@ export function App({
       setError(err instanceof Error ? err.message : String(err));
     }
   };
+
+  /**
+   * Take a project off the list.
+   *
+   * A confirm, because the list is the only index of what exists and there is
+   * no undo for the row. Not a dangerous one though: the project's own
+   * `.pied/pied.sqlite` is untouched, so adding it back restores its history —
+   * and the choice says so, because "remove" reads like "delete" otherwise.
+   */
+  const removeProject = (at: string, name: string): void =>
+    setChoice({
+      title: `Remove ${name} from the list? Its history in ${at} stays where it is.`,
+      focus: 0,
+      choices: [
+        { label: 'cancel', run: () => setChoice(undefined) },
+        {
+          label: 'remove',
+          danger: true,
+          run: () => {
+            setChoice(undefined);
+            try {
+              forgetProject(at);
+              setRegistered((rs) => rs.filter((r) => r.dir !== at));
+              setListCursor((c) => Math.max(0, c - 1));
+              setError(undefined);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            }
+          },
+        },
+      ],
+    });
 
   const openProject = (at: string): void => {
     fleet.connect(at, true);
@@ -399,6 +437,17 @@ export function App({
     }
 
     if (screen.kind === 'projects') {
+      if (choice) {
+        if (key.escape) return setChoice(undefined);
+        if (key.leftArrow || (key.tab && key.shift)) {
+          return setChoice({ ...choice, focus: Math.max(0, choice.focus - 1) });
+        }
+        if (key.rightArrow || key.tab) {
+          return setChoice({ ...choice, focus: Math.min(choice.choices.length - 1, choice.focus + 1) });
+        }
+        if (key.return) return choice.choices[choice.focus]?.run();
+        return;
+      }
       if (key.upArrow) return setListCursor((c) => Math.max(0, c - 1));
       if (key.downArrow) return setListCursor((c) => Math.min(projects.length - 1, c + 1));
       // Safe as a bare letter: this screen has no input to type into, and the
@@ -409,6 +458,13 @@ export function App({
           kind: 'browse',
           state: startAt(projects[listCursor]?.entry.dir ?? startDir),
         });
+      }
+      // Safe as bare letters here: this screen has no input to type into and
+      // the footer prints both.
+      if (input === 'x') {
+        const chosen = projects[listCursor];
+        if (chosen) removeProject(chosen.entry.dir, chosen.entry.name);
+        return;
       }
       if (key.return) {
         const chosen = projects[listCursor];
@@ -611,6 +667,7 @@ function renderScreen(p: {
       <ProjectsScreen
         projects={p.projects}
         cursor={p.listCursor}
+        choice={p.choice}
         cols={p.cols}
         rows={p.rows}
         error={p.error}

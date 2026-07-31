@@ -198,7 +198,7 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
   it('opens on the project list and says what the keys are', async () => {
     const t = await open();
     try {
-      expect(t.text()).toContain('↑↓ choose · ⏎ open · a add a project · ctrl+c quit');
+      expect(t.text()).toContain('↑↓ choose · ⏎ open · a add · x remove · ctrl+c quit');
       // The project it was launched in is registered and listed by name.
       expect(t.text()).toContain(project.slice(-12));
     } finally {

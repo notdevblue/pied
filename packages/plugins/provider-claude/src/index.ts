@@ -22,6 +22,7 @@ import {
   type UserResponse,
 } from '@pied/plugin-api';
 import { decide, type PendingRequest } from './permissions.js';
+import { NOT_LOGGED_IN, checkAuth } from './auth.js';
 import { AsyncQueue } from './queue.js';
 import { toSdkTools } from './tools.js';
 
@@ -489,18 +490,44 @@ class ClaudeAdapter implements AgentAdapter {
       return { available: false, models: KNOWN_MODELS, issues };
     }
 
-    // Authentication cannot be probed without spending a request, and fixing it
-    // needs a browser. Surface it as guidance rather than pretending to check.
+    // `claude auth status` answers in JSON without touching the API, so this
+    // is a check now rather than the advice it used to be.
+    const auth = await checkAuth();
+    if (auth.kind === 'out') {
+      issues.push({
+        id: 'provider.claude.auth',
+        status: 'fail',
+        detail: 'claude is not signed in, so any agent dispatched to it would stall',
+        fix: {
+          command: 'claude auth login',
+          automatable: false,
+          reason: 'It opens a browser and asks for an account.',
+        },
+      });
+      return { available: false, version, models: KNOWN_MODELS, issues };
+    }
     issues.push({
       id: 'provider.claude.auth',
-      status: 'pass',
-      detail: 'if dispatch fails with an auth error, run `claude` once interactively to log in',
+      status: auth.kind === 'in' ? 'pass' : 'warn',
+      detail:
+        auth.kind === 'in' ? `signed in${auth.account ? ` as ${auth.account}` : ''}` : auth.detail,
     });
 
     return { available: true, version, models: KNOWN_MODELS, issues };
   }
 
+  /**
+   * Refuse rather than stall.
+   *
+   * A session started without credentials does not error — it waits, so the
+   * agent sat in RUNNING with no output for as long as anyone was willing to
+   * watch it. Throwing puts the reason in the event log and the agent in
+   * FAILED, which is a state a person can act on. Only a definite "signed out"
+   * refuses: being unable to check is not evidence of a problem.
+   */
   async start(spec: AgentSpec): Promise<AgentSession> {
+    const auth = await checkAuth();
+    if (auth.kind === 'out') throw new Error(NOT_LOGGED_IN);
     return new ClaudeSession(spec, this.#host);
   }
 }

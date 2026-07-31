@@ -38,7 +38,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 222 tests, no network, no real model calls
+npm test                 # 229 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal
@@ -109,6 +109,13 @@ packages/
   `glab auth status` rather than looking for "gitlab" in the name.
 - **The CLI sets `process.exitCode` instead of calling `process.exit()`.**
   Exiting mid-close trips a libuv assertion on Windows.
+- **`provider-claude` refuses to start when `claude auth status` says signed
+  out.** A session started without credentials does not fail — it waits, so the
+  agent sat in RUNNING with no output for as long as anyone watched it. Only a
+  definite `loggedIn: false` refuses: a CLI too old to know the subcommand
+  answers "unknown", and being unable to check is not evidence of a problem.
+  `probe()` used to claim authentication could not be checked without spending
+  a request, which stopped being true when the CLI grew the subcommand.
 - **A running process does not pick up a rebuild, and now says so.** The TUI
   watches the mtime of its own entry, and the daemon reports `startedAt` on
   `/health`; either being older than the build on disk puts one line at the

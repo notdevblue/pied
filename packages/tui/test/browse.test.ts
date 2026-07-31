@@ -109,11 +109,27 @@ describe('walking', () => {
     expect(cols.selected?.name).toBe('nested');
   });
 
-  it('adds the directory you are standing in, not the one under the cursor', () => {
-    // You step into a project to see that it is the right one, then add it.
-    expect(browseKey(state({ cwd: join(root, 'beta') }), '', { return: true })).toEqual({
+  /**
+   * The highlight is what enter takes.
+   *
+   * The first cut added the directory you were standing in, which is defensible
+   * on its own and baffling next to a cursor sitting on something else. The
+   * preview column already shows what is inside the highlighted row, so there
+   * is nothing to step into first.
+   */
+  it('adds the highlighted directory', () => {
+    expect(browseKey(state({ cursor: 2 }), '', { return: true })).toEqual({
       kind: 'add',
       dir: join(root, 'beta'),
+    });
+  });
+
+  it('falls back to where you are when there is nothing to highlight', () => {
+    // One thing enter could mean here, so it means that.
+    const empty = join(root, 'alphabet');
+    expect(browseKey(state({ cwd: empty }), '', { return: true })).toEqual({
+      kind: 'add',
+      dir: empty,
     });
   });
 

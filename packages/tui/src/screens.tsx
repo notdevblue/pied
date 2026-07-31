@@ -24,12 +24,14 @@ const AUTHOR_WIDTH = 14;
 export function ProjectsScreen({
   projects,
   cursor,
+  choice,
   rows,
   cols,
   error,
 }: {
   projects: readonly ProjectView[];
   cursor: number;
+  choice: { title: string; choices: readonly Choice[]; focus: number } | undefined;
   rows: number;
   cols: number;
   error: string | undefined;
@@ -60,7 +62,19 @@ export function ProjectsScreen({
       <Box flexGrow={1} />
       <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
       {error && <Text color={p.danger}>{fit(error, cols - 2)}</Text>}
-      <Text>↑↓ choose · ⏎ open · a add a project · ctrl+c quit</Text>
+      {choice ? (
+        <>
+          <ChoiceRow
+            title={choice.title}
+            choices={choice.choices}
+            focus={choice.focus}
+            width={cols - 2}
+          />
+          <Text color={p.muted}>←→ choose · ⏎ do it · esc cancel</Text>
+        </>
+      ) : (
+        <Text>{fit('↑↓ choose · ⏎ open · a add · x remove · ctrl+c quit', cols - 2)}</Text>
+      )}
     </Box>
   );
 }
@@ -623,7 +637,7 @@ export function BrowseScreen({
       {typed === undefined ? (
         <Text>
           {fit(
-            `⏎ add ${basenameish(columns.cwd)} · ←→ up/in · ↑↓ move · / path · esc back` +
+            `⏎ add ${basenameish(columns.selected?.path ?? columns.cwd)} · ←→ up/in · ↑↓ move · / path · esc back` +
               '   (* on the list, + looks like a project)',
             cols - 2,
           )}
