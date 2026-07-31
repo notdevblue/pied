@@ -18,6 +18,8 @@ export interface ShellResult {
  *
  * A timeout kills the tree and is reported as such rather than as an exit code,
  * because "npm ci is still going" and "npm ci failed" call for different answers.
+ *
+ * The child runs with `CI=1` so tools like npm suppress interactive prompts.
  */
 export function runShell(cwd: string, command: string, timeoutMs: number): Promise<ShellResult> {
   return new Promise((resolve) => {
