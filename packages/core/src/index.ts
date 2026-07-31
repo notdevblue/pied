@@ -50,12 +50,20 @@ export { orchestratorPrompt, type OrchestratorContext } from './orchestrator/pro
 export { CommandBus, toPiedError } from './bus.js';
 export { runDoctor, type DoctorDeps } from './doctor/index.js';
 export { runStandaloneDoctor } from './doctor/standalone.js';
-export { DEFAULT_CONFIG, loadConfig, type ConfigLoadResult, type PiedConfig } from './config.js';
+export {
+  DEFAULT_CONFIG,
+  EFFORTS,
+  loadConfig,
+  type ConfigLoadResult,
+  type Effort,
+  type PiedConfig,
+} from './config.js';
 export {
   ConfigEditError,
   configFields,
   configGet,
   configSet,
+  type ConfigScope,
   type ConfigSetResult,
   type ConfigView,
 } from './config-edit.js';
@@ -63,11 +71,14 @@ export { createLogger, silentLogger, type LogLevel } from './logger.js';
 export {
   bundledPluginsDir,
   configFile,
+  bootstrapFile,
   daemonLogFile,
   eventLogFile,
+  machineConfigFile,
   piedHome,
   pluginSearchDirs,
   projectsFile,
+  setPiedHome,
 } from './paths.js';
 export {
   findProject,

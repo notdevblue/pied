@@ -99,6 +99,9 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
     project = mkdtempSync(join(tmpdir(), 'pied-pty-proj-'));
     sibling = mkdtempSync(join(tmpdir(), 'pied-pty-other-'));
     env = { ...process.env, PIED_HOME: home, PIED_TUI_THEME: 'dark' };
+    // A machine layer already exists, so these runs do not open on the
+    // first-run questions. That screen has its own test.
+    writeFileSync(join(home, 'config.json'), '{}');
     readRegistry = () => {
       const path = join(home, 'projects.json');
       if (!existsSync(path)) return [];

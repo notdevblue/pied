@@ -9,6 +9,7 @@ import { usePalette } from './palette.js';
 import { SPINNER, STATE_LOOK, categoryStyle, toneStyle, type Palette } from './theme.js';
 import type { Draft } from './input.js';
 import type { ComposeState } from './compose.js';
+import { type SetupField, type SetupState, effortLabel, homeIsFixed } from './setup.js';
 
 /**
  * Three screens, each with one obvious thing to do.
@@ -824,5 +825,89 @@ function ComposeLine({ line, focused }: { line: string; focused: boolean }) {
       <Text inverse={focused}>{after.slice(0, 1) || ' '}</Text>
       {after.slice(1)}
     </Text>
+  );
+}
+
+/**
+ * The first-run screen.
+ *
+ * It says what it is writing and where, because a wizard that quietly changes
+ * a machine is worse than no wizard — and every line of it has a
+ * `pied config set --machine` equivalent, which the footer names.
+ */
+export function SetupScreen({
+  state,
+  defaultHome,
+  cols,
+  rows,
+  error,
+}: {
+  state: SetupState;
+  defaultHome: string;
+  cols: number;
+  rows: number;
+  error: string | undefined;
+}) {
+  const p = usePalette();
+  const width = cols - 2;
+  const row = (field: SetupField, label: string, value: string, hint: string) => {
+    const on = state.field === field;
+    return (
+      <Box key={field}>
+        <Text color={on ? p.accent : p.muted} bold={on}>
+          {`${on ? '▸' : ' '} ${label.padEnd(9)}`}
+        </Text>
+        {value.length > 0 ? <Text>{fit(value, width - 14)}</Text> : <Text color={p.muted}>{hint}</Text>}
+        {on && field !== 'effort' && <Text inverse> </Text>}
+      </Box>
+    );
+  };
+
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Box>
+        <Text bold>pied — first run</Text>
+        <Box flexGrow={1} />
+        <Text color={p.muted}>esc skip</Text>
+      </Box>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+      <Text>Three answers, all of them changeable later.</Text>
+      <Text> </Text>
+
+      {homeIsFixed() ? (
+        <Box>
+          <Text color={p.muted}>{'  home     '}</Text>
+          <Text>{fit(defaultHome, width - 14)}</Text>
+        </Box>
+      ) : (
+        row('home', 'home', state.home, defaultHome)
+      )}
+      <Text color={p.muted}>
+        {fit(
+          homeIsFixed()
+            ? '   fixed by PIED_HOME in this shell, so it is not asked here'
+            : '   where Pied keeps its state, the registry and the token',
+          width,
+        )}
+      </Text>
+      {row('model', 'model', state.model, 'provider default')}
+      <Text color={p.muted}>{fit('   used by every project that does not name its own', width)}</Text>
+      <Box>
+        <Text color={state.field === 'effort' ? p.accent : p.muted} bold={state.field === 'effort'}>
+          {`${state.field === 'effort' ? '▸' : ' '} ${'effort'.padEnd(9)}`}
+        </Text>
+        <Text color={state.effort.length === 0 ? p.muted : undefined}>
+          {`◂ ${effortLabel(state.effort)} ▸`}
+        </Text>
+      </Box>
+      <Text color={p.muted}>{fit('   how hard it thinks; claude takes low … max', width)}</Text>
+
+      <Box flexGrow={1} />
+      {error && <Text color={p.danger}>{fit(error, width)}</Text>}
+      <Text color={p.muted}>
+        {fit('The same three are `pied config set --machine <key> <value>`.', width)}
+      </Text>
+      <Text>↑↓ field · ←→ pick · ⏎ save · esc skip</Text>
+    </Box>
   );
 }

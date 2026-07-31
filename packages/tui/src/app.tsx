@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import type { DoctorReport } from '@pied/plugin-api';
 import {
+  configSet,
   findProject,
   forgetProject,
+  piedHome,
   registerProject,
   resolvePort,
+  setPiedHome,
   type ProjectEntry,
 } from '@pied/core';
 import type { AgentSnapshot, Command } from '@pied/shared';
@@ -19,6 +22,7 @@ import {
   startAt,
 } from './browse.js';
 import { type ComposeState, composeKey, startCompose } from './compose.js';
+import { type SetupState, needsSetup, setupKey, startSetup } from './setup.js';
 import {
   AgentPicker,
   AgentScreen,
@@ -26,6 +30,7 @@ import {
   ComposeScreen,
   ProjectScreen,
   ProjectsScreen,
+  SetupScreen,
   type Choice,
 } from './screens.js';
 import { Pager, SystemPanel, type PluginRow } from './overlays.js';
@@ -45,6 +50,7 @@ import { useStaleBuild } from './stale.js';
  */
 
 type Screen =
+  | { kind: 'setup'; state: SetupState }
   | { kind: 'projects' }
   | { kind: 'browse'; state: BrowseState }
   | { kind: 'compose'; dir: string; state: ComposeState }
@@ -66,6 +72,7 @@ export interface SlashCommand {
 
 export const COMMANDS: readonly SlashCommand[] = [
   { name: '/new', help: 'a plan request with the model to use' },
+  { name: '/setup', help: 'the first-run questions again: home, model, effort' },
   { name: '/agents', help: 'every agent here, and its full transcript' },
   { name: '/projects', help: 'switch to another project' },
   { name: '/system', help: 'plugins and doctor' },
@@ -105,12 +112,19 @@ export function App({
   startDir,
   theme: initialTheme,
   settings,
+  firstRun,
   createClient,
 }: {
   entries: readonly ProjectEntry[];
   startDir: string;
   theme: ThemeName;
   settings: TuiSettings;
+  /**
+   * Whether to open on the first-run questions. Defaults to "the machine layer
+   * does not exist yet"; passed explicitly by tests, which must not behave
+   * differently depending on whether the developer has run the wizard.
+   */
+  firstRun?: boolean;
   /** Test seam — see `ClientFactory`. Production passes nothing. */
   createClient?: ClientFactory;
 }) {
@@ -122,7 +136,13 @@ export function App({
   const { cols, rows } = useTerminalSize();
 
   const [theme, setTheme] = useState<ThemeName>(initialTheme);
-  const [screen, setScreen] = useState<Screen>({ kind: 'projects' });
+  // Shown when the machine layer does not exist yet, which is the closest
+  // thing to "first run" that survives a reinstall.
+  const [screen, setScreen] = useState<Screen>(() =>
+    (firstRun ?? needsSetup())
+      ? { kind: 'setup', state: startSetup(piedHome()) }
+      : { kind: 'projects' },
+  );
   const [listCursor, setListCursor] = useState(0);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [answerTo, setAnswerTo] = useState<{ agentId: string; requestId: string } | undefined>(
@@ -224,6 +244,32 @@ export function App({
         },
       ],
     });
+
+  /**
+   * Write the three answers, home first.
+   *
+   * Order matters: the machine config lives *inside* the home, so setting the
+   * model before moving the home would write it into the place being left.
+   */
+  const saveSetup = (state: SetupState): void => {
+    try {
+      // Only when it changed: writing the bootstrap for an answer that matches
+      // what is already resolved pins a path nobody asked to pin.
+      if (state.home.trim() !== piedHome()) setPiedHome(state.home.trim());
+      const model = state.model.trim();
+      if (model.length > 0) configSet(startDir, 'defaultModel', model, 'machine');
+      if (state.effort.length > 0) configSet(startDir, 'defaultEffort', state.effort, 'machine');
+      // An empty machine config still counts as answered — the screen must not
+      // come back every launch just because both answers were "the default".
+      if (model.length === 0 && state.effort.length === 0) {
+        configSet(startDir, 'logLevel', 'info', 'machine');
+      }
+      setError(undefined);
+      setScreen({ kind: 'projects' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const openProject = (at: string): void => {
     fleet.connect(at, true);
@@ -392,6 +438,8 @@ export function App({
         // Carries the last model forward: choosing one for a run usually means
         // the next run wants it too.
         return setScreen({ kind: 'compose', dir: at, state: startCompose(lastModel) });
+      case '/setup':
+        return setScreen({ kind: 'setup', state: startSetup(piedHome(), lastModel) });
       case '/agents':
         setListCursor(0);
         return setScreen({ kind: 'agents', dir: at });
@@ -435,6 +483,14 @@ export function App({
         quitArmed.current = false;
       }, 2000);
       return;
+    }
+
+    if (screen.kind === 'setup') {
+      const action = setupKey(screen.state, input, key);
+      if (action.kind === 'ignore') return;
+      if (action.kind === 'skip') return setScreen({ kind: 'projects' });
+      if (action.kind === 'state') return setScreen({ kind: 'setup', state: action.state });
+      return saveSetup(action.state);
     }
 
     if (screen.kind === 'projects') {
@@ -630,6 +686,7 @@ export function App({
         draft,
         answerTo,
         slash: slashMatches(draft.value),
+        defaultHome: piedHome(),
         choice,
         cols,
         // The notice takes a row from the screen rather than being drawn over
@@ -655,6 +712,7 @@ function renderScreen(p: {
   draft: Draft;
   answerTo: { agentId: string } | undefined;
   slash: readonly SlashCommand[] | undefined;
+  defaultHome: string;
   choice: { title: string; choices: readonly Choice[]; focus: number } | undefined;
   cols: number;
   rows: number;
@@ -663,6 +721,17 @@ function renderScreen(p: {
   error: string | undefined;
 }) {
   const s = p.screen;
+  if (s.kind === 'setup') {
+    return (
+      <SetupScreen
+        state={s.state}
+        defaultHome={p.defaultHome}
+        cols={p.cols}
+        rows={p.rows}
+        error={p.error}
+      />
+    );
+  }
   if (s.kind === 'projects') {
     return (
       <ProjectsScreen

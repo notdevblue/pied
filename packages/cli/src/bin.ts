@@ -23,7 +23,8 @@ import {
 } from '@pied/core';
 import type { TaskSpec } from '@pied/shared';
 import { DEFAULT_PORT } from '@pied/shared';
-import { CliError, DaemonClient, type ClientOptions } from './client.js';
+import { CliError, DaemonClient } from './client.js';
+import { defaultInstallDir, install, uninstall } from './install.js';
 import { emitError, emitJson, emitLine, renderDoctor, renderStatus } from './output.js';
 
 const HELP = `pied — agent orchestrator
@@ -37,6 +38,9 @@ setup
   pied config list                every setting, with its type
   pied config get [path]          effective config, or one value
   pied config set <path> <value>  e.g. pied config set defaultProvider claude
+        [--machine]               write the machine layer instead of the project's
+  pied install [--dir D]          put \`pied\` on PATH, pointing at this checkout
+  pied uninstall [--dir D]        take it off again
   pied plugin list [--json]       loaded and failed plugins
   pied project list [--json]      every project this machine knows, and its port
   pied project forget [dir]       drop one from that list; its history stays put
@@ -71,7 +75,15 @@ exit codes
 `;
 
 /** Commands that never open a socket, and so never need a port of their own. */
-const DAEMON_FREE = new Set(['schema', 'config', 'logs', 'doctor', 'project']);
+const DAEMON_FREE = new Set([
+  'schema',
+  'config',
+  'logs',
+  'doctor',
+  'project',
+  'install',
+  'uninstall',
+]);
 
 function webDir(): string | undefined {
   const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist');
@@ -124,6 +136,9 @@ async function main(argv: string[]): Promise<number> {
       since: { type: 'string' },
       lines: { type: 'string' },
       'no-start': { type: 'boolean', default: false },
+      machine: { type: 'boolean', default: false },
+      dir: { type: 'string' },
+      home: { type: 'string' },
     },
   });
 
@@ -176,7 +191,12 @@ async function main(argv: string[]): Promise<number> {
     if (action === 'set') {
       const key = requireArg(positionals[2], 'setting');
       const value = requireArg(positionals[3], 'value');
-      const result = configSet(projectDir, key, value);
+      const result = configSet(
+        projectDir,
+        key,
+        value,
+        values['machine'] === true ? 'machine' : 'project',
+      );
       if (asJson) emitJson(result);
       else emitLine(`${result.path} = ${JSON.stringify(result.value)}  (${result.file})`);
       return 0;
@@ -201,6 +221,41 @@ async function main(argv: string[]): Promise<number> {
       { code: 'usage', message: 'usage: pied config get|set|list [...]' },
       2,
     );
+  }
+
+  if (cmd === 'install' || cmd === 'uninstall') {
+    // Daemon-free, and deliberately a command rather than something `doctor`
+    // offers to do: it writes outside the project, which is the user's call.
+    const dir = values['dir'] ? String(values['dir']) : defaultInstallDir();
+    if (dir === undefined) {
+      throw new CliError({
+        code: 'install.noDir',
+        message: 'could not find npm\u2019s global bin directory',
+        hint: 'Pass one that is on your PATH: `pied install --dir <path>`.',
+      });
+    }
+    if (cmd === 'uninstall') {
+      const removed = uninstall(dir);
+      if (asJson) emitJson({ ok: true, removed });
+      else if (removed.length === 0) emitLine(`nothing of ours in ${dir}`);
+      else for (const f of removed) emitLine(`removed ${f}`);
+      return 0;
+    }
+    const result = install(dir, values['home'] ? resolve(String(values['home'])) : undefined);
+    if (asJson) {
+      emitJson(result);
+      return 0;
+    }
+    for (const f of result.written) emitLine(`wrote ${f}`);
+    emitLine('');
+    emitLine('It points at this checkout, so a rebuild is picked up and a move breaks it.');
+    if (!result.onPath) {
+      // Saying "installed" about a directory PATH never looks at would be a lie
+      // the user only discovers later.
+      emitLine('');
+      emitLine(`${result.dir} is not on your PATH — add it, or rerun with --dir.`);
+    }
+    return 0;
   }
 
   if (cmd === 'project') {

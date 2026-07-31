@@ -16,6 +16,8 @@ export interface TaskSpec {
   readonly instruction: string;
   readonly provider: string;
   readonly model?: string;
+  /** `low` … `max`, for providers that have a notion of it. */
+  readonly effort?: string;
   /** Re-run after a rebase to prove the change still holds. */
   readonly validateCommand?: string;
   /** Best-effort prediction used for overlap warnings before any work starts. */

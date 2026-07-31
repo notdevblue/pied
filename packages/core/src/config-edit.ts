@@ -1,7 +1,7 @@
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DEFAULT_CONFIG, loadConfig } from './config.js';
-import { configFile, pluginSearchDirs } from './paths.js';
+import { configFile, machineConfigFile, pluginSearchDirs } from './paths.js';
 import { MANIFEST_FILENAME } from './plugins/manifest.js';
 import { schemaFor } from './schema/index.js';
 
@@ -156,9 +156,9 @@ function parseValue(raw: string, spec: FieldSpec, path: string): string | boolea
   }
 }
 
-function readRawConfig(projectDir: string): Record<string, unknown> {
+function readRawConfig(file: string): Record<string, unknown> {
   try {
-    const parsed = JSON.parse(readFileSync(configFile(projectDir), 'utf8')) as unknown;
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
@@ -175,10 +175,21 @@ export interface ConfigSetResult {
   readonly file: string;
 }
 
+/**
+ * `scope` decides which layer is written, not which is read.
+ *
+ * The machine layer is where "pick a model once" lands; a project's own file
+ * still overrides it. Everything the first-run screen writes is reachable this
+ * way, which is what keeps that screen from being the only path to a working
+ * setup.
+ */
+export type ConfigScope = 'project' | 'machine';
+
 export function configSet(
   projectDir: string,
   path: string,
   rawValue: string,
+  scope: ConfigScope = 'project',
 ): ConfigSetResult {
   const fields = configFields(projectDir);
   const spec = fields.get(path);
@@ -190,7 +201,8 @@ export function configSet(
   }
 
   const value = parseValue(rawValue, spec, path);
-  const root = readRawConfig(projectDir);
+  const file = scope === 'machine' ? machineConfigFile() : configFile(projectDir);
+  const root = readRawConfig(file);
 
   // Walk the dotted path, creating intermediate objects. A non-object in the way
   // is replaced rather than merged into — a scalar where a section belongs is
@@ -206,7 +218,7 @@ export function configSet(
   }
   cursor[segments[segments.length - 1]!] = value;
 
-  const file = configFile(projectDir);
+  mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(root, null, 2)}\n`, 'utf8');
   return { path, value, file };
 }

@@ -211,6 +211,9 @@ class ClaudeSession implements AgentSession {
       options: {
         cwd: spec.cwd,
         ...(spec.model === undefined ? {} : { model: spec.model }),
+        // The SDK has no first-class effort option; it forwards extraArgs to the
+        // CLI, which takes `--effort low|medium|high|xhigh|max`.
+        ...(spec.effort === undefined ? {} : { extraArgs: { effort: spec.effort } }),
         ...(spec.resume === undefined ? {} : { resume: spec.resume.providerSessionId }),
         // Project settings may add CLAUDE.md and allow-rules, which is useful.
         // They cannot weaken the guard: the PreToolUse hook below runs even for

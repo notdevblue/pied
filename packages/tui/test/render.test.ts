@@ -126,6 +126,7 @@ async function open(calls: { dir: string; command: Command }[] = []) {
       startDir: PIED.dir,
       theme: 'dark' as const,
       settings: { theme: 'dark' as const },
+      firstRun: false,
       createClient: factory(calls),
     }),
   );
@@ -335,6 +336,7 @@ describe('when the daemon is not there', () => {
         startDir: DEAD.dir,
         theme: 'dark' as const,
         settings: { theme: 'dark' as const },
+      firstRun: false,
         createClient: factory([]),
       }),
     );

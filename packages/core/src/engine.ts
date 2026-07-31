@@ -446,6 +446,7 @@ export class Engine {
       task: workerTask(spec),
       cwd: ws.root,
       ...(spec.model === undefined ? {} : { model: spec.model }),
+      ...(this.#effortFor(spec) === undefined ? {} : { effort: this.#effortFor(spec) }),
       guard: buildGuardPolicy(ws.root),
       ...(spec.validateCommand === undefined ? {} : { validateCommand: spec.validateCommand }),
     });
@@ -546,6 +547,7 @@ export class Engine {
       // reading a snapshot of the project rather than the project.
       cwd: this.#opts.projectDir,
       ...(spec.model === undefined ? {} : { model: spec.model }),
+      ...(this.#effortFor(spec) === undefined ? {} : { effort: this.#effortFor(spec) }),
       guard: buildReadOnlyGuardPolicy(this.#opts.projectDir),
       outputSchema: PLAN_SCHEMA,
       ...(tools.length === 0 ? {} : { tools }),
@@ -618,6 +620,11 @@ export class Engine {
       this.#emit({ type: 'agent.error', agentId, message });
       this.#safeTransition(agentId, 'FAILED', message);
     }
+  }
+
+  /** The task's own effort if it named one, otherwise whatever the config says. */
+  #effortFor(spec: TaskSpec): string | undefined {
+    return spec.effort ?? this.#opts.config.defaultEffort;
   }
 
   /** Transition that tolerates an already-terminal agent instead of throwing mid-stream. */

@@ -106,9 +106,9 @@ Small, real, and each one found by using the thing rather than reading it.
 - **A project added in the TUI is not checked for anything.** The browser marks
   what looks like a repository, but `enter` registers whatever is highlighted;
   `pied doctor` is still where you find out it has no VCS.
-- **No global install story.** `./pied` is a committed launcher; there is no
-  `npm i -g` path and no version check between a daemon and a CLI from a
-  different build.
+- **`pied install` binds the command to one checkout.** The launcher holds an
+  absolute path, so moving the repository breaks it and there is nothing that
+  notices — `pied` simply stops working until it is run again.
 - **A proposed plan has no expiry.** Reject it or it sits in `status` forever.
 - **`pied propose --file` accepts a bare JSON array with no schema validation.**
   A typo in a field name is silently dropped rather than refused.

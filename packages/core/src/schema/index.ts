@@ -30,6 +30,12 @@ const CONFIG_SCHEMA = {
     },
     defaultProvider: { type: 'string', description: 'Provider plugin id used when none is given' },
     defaultModel: { type: 'string' },
+    defaultEffort: {
+      type: 'string',
+      enum: ['low', 'medium', 'high', 'xhigh', 'max'],
+      description:
+        'How hard the provider should think. Claude Code takes --effort; a provider without an equivalent ignores it.',
+    },
     mcp: {
       type: 'object',
       additionalProperties: false,

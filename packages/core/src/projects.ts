@@ -34,14 +34,35 @@ function read(): ProjectEntry[] {
   try {
     const raw = JSON.parse(readFileSync(projectsFile(), 'utf8')) as Partial<RegistryFile>;
     if (!Array.isArray(raw.projects)) return [];
-    return raw.projects.filter(
-      (p): p is ProjectEntry =>
-        typeof p?.dir === 'string' && typeof p.port === 'number' && Number.isInteger(p.port),
+    return dedupePorts(
+      raw.projects.filter(
+        (p): p is ProjectEntry =>
+          typeof p?.dir === 'string' && typeof p.port === 'number' && Number.isInteger(p.port),
+      ),
     );
   } catch {
     // Absent or unreadable. An empty registry is a working registry.
     return [];
   }
+}
+
+/**
+ * One port, one project.
+ *
+ * A daemon records the port it actually bound, which may be a number another
+ * project had reserved — so the file can end up with two rows claiming one
+ * port, and then the loser's next command reaches the wrong daemon and gets
+ * `daemon.otherProject`. Repaired on read rather than by a migration: the fix
+ * has to apply to files that already went wrong, and the next write persists it.
+ */
+function dedupePorts(projects: readonly ProjectEntry[]): ProjectEntry[] {
+  const settled: ProjectEntry[] = [];
+  // Most recently seen first, so the one that actually bound keeps the number.
+  for (const p of [...projects].sort((a, b) => (b.lastSeen ?? '').localeCompare(a.lastSeen ?? ''))) {
+    settled.push(portTaken(settled, p.port, p.dir) ? { ...p, port: nextFreePort(settled, p.dir) } : p);
+  }
+  // Back to the file's own order, so a read does not silently reshuffle it.
+  return projects.map((p) => settled.find((s) => s.dir === p.dir) ?? p);
 }
 
 function write(projects: readonly ProjectEntry[]): void {
@@ -95,6 +116,16 @@ export function resolvePort(projectDir: string, explicit?: number): number {
   return port;
 }
 
+/**
+ * Record where a project answers, and take that port off anyone else.
+ *
+ * A daemon registers the port it actually bound, which is not always the one
+ * it reserved — something else may hold it, so `#listen` steps forward. If the
+ * number it lands on was another project's reservation, leaving both rows in
+ * place sends that project's next command to the wrong daemon and it gets
+ * `daemon.otherProject` for its trouble. A port belongs to one project;
+ * whoever is actually listening on it is the one holding it.
+ */
 export function registerProject(projectDir: string, port: number): ProjectEntry {
   const dir = resolve(projectDir);
   const entry: ProjectEntry = {
@@ -103,8 +134,27 @@ export function registerProject(projectDir: string, port: number): ProjectEntry 
     port,
     lastSeen: new Date().toISOString(),
   };
-  write([entry, ...read().filter((p) => resolve(p.dir) !== dir)]);
+  // Built up as we go, so two projects evicted in the same pass cannot both be
+  // handed the same replacement.
+  const settled: ProjectEntry[] = [entry];
+  for (const other of read()) {
+    if (resolve(other.dir) === dir) continue;
+    settled.push(
+      other.port === port
+        ? // The loser keeps its row and loses only its claim; a fresh number is
+          // better than dropping a project because someone took its port.
+          { ...other, port: nextFreePort(settled, other.dir) }
+        : other,
+    );
+  }
+  write(settled);
   return entry;
+}
+
+function nextFreePort(taken: readonly ProjectEntry[], forDir: string): number {
+  let port = DEFAULT_PORT;
+  while (portTaken(taken, port, forDir)) port += 1;
+  return port;
 }
 
 export function forgetProject(projectDir: string): void {

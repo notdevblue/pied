@@ -38,7 +38,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 231 tests, no network, no real model calls
+npm test                 # 252 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal
@@ -123,6 +123,32 @@ packages/
   "the feature was never added" — a long-running TUI was still drawing a header
   that had been deleted, and the only clue was that the string no longer
   existed in the source.
+- **`pied install` writes a launcher instead of publishing a package.** Every
+  package `@pied/cli` depends on is unpublished, so `npm i -g` has nothing to
+  resolve. The launcher holds an absolute path into this checkout — which means
+  a rebuild is picked up and a move breaks it, and why it prints where it wrote
+  and warns when that directory is not on PATH. Saying "installed" about a
+  directory PATH never looks at is a lie the user only discovers later.
+- **The home path is remembered in `~/.piedrc`, the one file whose location is
+  not configurable.** It cannot live in `PIED_HOME` — that is the thing it
+  locates. Lookup is `PIED_HOME` → bootstrap → default, and the first-run screen
+  does not offer to change the home while the variable is set, because writing a
+  preference that the environment overrides is a lie about what took effect.
+- **Config has three layers: defaults, then `PIED_HOME/config.json`, then the
+  project.** The machine layer is what makes "pick a model once" mean once, and
+  a project that disagrees wins — the same direction the plugin search path
+  resolves in. `pied config set --machine` writes the middle one, and warnings
+  say which layer a bad value came from.
+- **The first-run questions live in the TUI, not in a new command.** The CLI's
+  "every command is non-interactive except `pied tui`" survives a setup wizard
+  only if the wizard is inside the exception. Everything it writes is also
+  `pied config set --machine`, and the screen says so.
+- **A port belongs to one project, enforced on read.** A daemon records the port
+  it actually bound, which is not always the one it reserved, so two rows could
+  end up claiming one number — and then the loser's next command reached the
+  wrong daemon and got `daemon.otherProject`. Repaired when the registry is
+  read rather than by a migration: the fix has to apply to files that already
+  went wrong.
 - **The daemon reports `projectDir` on `/health` and the client checks it.** One
   daemon serves one project, and that has not changed — what changed is that the
   port no longer has to be global. `PIED_HOME/projects.json` maps each project
@@ -286,6 +312,8 @@ Rules:
 ./pied reject-plan <planId> ["why"]    dismiss a proposal
 ./pied doctor [--json]                 diagnose; works with no daemon running
 ./pied schema config|events|protocol|plugin
+./pied install [--dir D]               put `pied` on PATH, pointing at this checkout
+./pied uninstall [--dir D]             take it off again
 ./pied plugin list [--json]
 ./pied project list [--json]           every project this machine knows, and its port
 ./pied project forget [dir]            drop one; its event log stays where it is

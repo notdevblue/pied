@@ -70,6 +70,14 @@ export interface AgentSpec {
   /** Absolute workspace root. The agent's cwd. */
   readonly cwd: string;
   readonly model?: string;
+  /**
+   * How hard to think, when the provider has such a notion.
+   *
+   * Claude Code takes `--effort low|medium|high|xhigh|max`. A provider without
+   * an equivalent ignores it rather than failing: this is a preference, not a
+   * capability the caller can depend on.
+   */
+  readonly effort?: string;
   readonly guard: GuardPolicy;
   /** Present when re-attaching after a daemon restart. */
   readonly resume?: { readonly providerSessionId: string };

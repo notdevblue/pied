@@ -1,17 +1,29 @@
 import { readFileSync } from 'node:fs';
 import { DEFAULT_PORT } from '@pied/shared';
 import type { LogLevel } from './logger.js';
-import { configFile } from './paths.js';
+import { configFile, machineConfigFile } from './paths.js';
 
 /**
  * Declarative configuration. Everything Pied needs can be set here, so an agent
  * can provision a machine by writing one file — no interactive prompt anywhere
  * in the setup path.
  */
+/**
+ * How hard the provider should think.
+ *
+ * Claude Code takes `--effort low|medium|high|xhigh|max`, and it is the one
+ * knob worth exposing that is not the model: the same model at `low` and at
+ * `max` is a different tool. A provider that has no such notion ignores it.
+ */
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 export interface PiedConfig {
   readonly port: number;
   readonly defaultProvider?: string;
   readonly defaultModel?: string;
+  readonly defaultEffort?: Effort;
   /**
    * How much the daemon writes to its log.
    *
@@ -74,98 +86,141 @@ export interface ConfigLoadResult {
   readonly config: PiedConfig;
   /** Non-fatal problems: unknown keys, wrong types. Surfaced by `pied doctor`. */
   readonly warnings: readonly string[];
+  /** The project's own file, whether or not it is there. */
   readonly path: string;
   readonly exists: boolean;
+  /** The machine layer underneath it. */
+  readonly machinePath: string;
 }
 
+/**
+ * Three layers: built-in defaults, then the machine, then the project.
+ *
+ * The machine layer exists so "pick a model once" means once. A project that
+ * disagrees says so in its own file and wins, which is the same direction the
+ * plugin search path resolves in — later and more specific overrides earlier.
+ */
 export function loadConfig(projectDir: string): ConfigLoadResult {
-  const path = configFile(projectDir);
+  const machinePath = machineConfigFile();
+  const machine = readLayer(machinePath);
+  const projectPath = configFile(projectDir);
+  const project = readLayer(projectPath);
+
+  const warnings = [...machine.warnings, ...project.warnings];
+  const withMachine = merge(DEFAULT_CONFIG, machine.raw, warnings, 'machine');
+  const config = merge(withMachine, project.raw, warnings, 'project');
+
+  return { config, warnings, path: projectPath, exists: project.exists, machinePath };
+}
+
+interface Layer {
+  readonly raw: Record<string, unknown>;
+  readonly exists: boolean;
+  readonly warnings: readonly string[];
+}
+
+function readLayer(path: string): Layer {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
   } catch {
-    return { config: DEFAULT_CONFIG, warnings: [], path, exists: false };
+    return { raw: {}, exists: false, warnings: [] };
   }
-
-  let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    const parsed = JSON.parse(text) as unknown;
+    return { raw: (parsed ?? {}) as Record<string, unknown>, exists: true, warnings: [] };
   } catch (err) {
     return {
-      config: DEFAULT_CONFIG,
-      warnings: [`${path} is not valid JSON (${err instanceof Error ? err.message : String(err)}); using defaults`],
-      path,
+      raw: {},
       exists: true,
+      warnings: [
+        `${path} is not valid JSON (${err instanceof Error ? err.message : String(err)}); ignoring it`,
+      ],
     };
   }
+}
 
-  const warnings: string[] = [];
-  const o = (raw ?? {}) as Record<string, unknown>;
+/** Everything absent from `o` is taken from `base`, which is what layering means. */
+function merge(
+  base: PiedConfig,
+  o: Record<string, unknown>,
+  warnings: string[],
+  where: string,
+): PiedConfig {
 
   const num = (v: unknown, fallback: number, key: string): number => {
     if (v === undefined) return fallback;
     if (typeof v === 'number' && Number.isInteger(v)) return v;
-    warnings.push(`"${key}" must be an integer; using ${fallback}`);
+    warnings.push(`${where}: "${key}" must be an integer; using ${fallback}`);
     return fallback;
   };
   const bool = (v: unknown, fallback: boolean, key: string): boolean => {
     if (v === undefined) return fallback;
     if (typeof v === 'boolean') return v;
-    warnings.push(`"${key}" must be a boolean; using ${fallback}`);
+    warnings.push(`${where}: "${key}" must be a boolean; using ${fallback}`);
     return fallback;
   };
-  const str = (v: unknown, key: string): string | undefined => {
-    if (v === undefined) return undefined;
+  const str = (v: unknown, fallback: string | undefined, key: string): string | undefined => {
+    if (v === undefined) return fallback;
     if (typeof v === 'string') return v;
-    warnings.push(`"${key}" must be a string; ignoring`);
-    return undefined;
+    warnings.push(`${where}: "${key}" must be a string; ignoring`);
+    return fallback;
   };
-  const level = (v: unknown, key: string): LogLevel => {
-    if (v === undefined) return 'info';
+  const level = (v: unknown, fallback: LogLevel, key: string): LogLevel => {
+    if (v === undefined) return fallback;
     if (typeof v === 'string' && LOG_LEVELS.includes(v as LogLevel)) return v as LogLevel;
-    warnings.push(`"${key}" must be one of ${LOG_LEVELS.join(' | ')}; using info`);
-    return 'info';
+    warnings.push(`${where}: "${key}" must be one of ${LOG_LEVELS.join(' | ')}; using ${fallback}`);
+    return fallback;
+  };
+  const effort = (v: unknown, fallback: Effort | undefined, key: string): Effort | undefined => {
+    if (v === undefined) return fallback;
+    if (typeof v === 'string' && EFFORTS.includes(v as Effort)) return v as Effort;
+    warnings.push(`${where}: "${key}" must be one of ${EFFORTS.join(' | ')}; ignoring`);
+    return fallback;
   };
 
   const mcpRaw = (o['mcp'] ?? {}) as Record<string, unknown>;
   const autoRaw = (o['autoPublish'] ?? {}) as Record<string, unknown>;
   const wsRaw = (o['workspace'] ?? {}) as Record<string, unknown>;
   const pluginsRaw = o['plugins'];
-  let plugins: Record<string, Record<string, unknown>> = {};
+  // Merged by id rather than replaced: a machine-wide `plugins.git.worktreeRoot`
+  // should survive a project that only configures p4.
+  let plugins = base.plugins;
   if (pluginsRaw !== undefined) {
     if (typeof pluginsRaw === 'object' && pluginsRaw !== null && !Array.isArray(pluginsRaw)) {
-      plugins = pluginsRaw as Record<string, Record<string, unknown>>;
+      plugins = { ...base.plugins, ...(pluginsRaw as Record<string, Record<string, unknown>>) };
     } else {
-      warnings.push('"plugins" must be an object keyed by plugin id; ignoring');
+      warnings.push(`${where}: "plugins" must be an object keyed by plugin id; ignoring`);
     }
   }
 
-  const defaultProvider = str(o['defaultProvider'], 'defaultProvider');
-  const defaultModel = str(o['defaultModel'], 'defaultModel');
-  const workspaceSetup = str(wsRaw['setup'], 'workspace.setup');
+  const defaultProvider = str(o['defaultProvider'], base.defaultProvider, 'defaultProvider');
+  const defaultModel = str(o['defaultModel'], base.defaultModel, 'defaultModel');
+  const defaultEffort = effort(o['defaultEffort'], base.defaultEffort, 'defaultEffort');
+  const workspaceSetup = str(wsRaw['setup'], base.workspace.setup, 'workspace.setup');
 
   return {
-    config: {
-      port: num(o['port'], DEFAULT_CONFIG.port, 'port'),
-      logLevel: level(o['logLevel'], 'logLevel'),
-      ...(defaultProvider === undefined ? {} : { defaultProvider }),
-      ...(defaultModel === undefined ? {} : { defaultModel }),
-      mcp: {
-        allowDirectDispatch: bool(mcpRaw['allowDirectDispatch'], false, 'mcp.allowDirectDispatch'),
-      },
-      autoPublish: { enabled: bool(autoRaw['enabled'], false, 'autoPublish.enabled') },
-      workspace: {
-        ...(workspaceSetup === undefined ? {} : { setup: workspaceSetup }),
-        setupTimeoutMs: num(
-          wsRaw['setupTimeoutMs'],
-          DEFAULT_SETUP_TIMEOUT_MS,
-          'workspace.setupTimeoutMs',
-        ),
-      },
-      plugins,
+    port: num(o['port'], base.port, 'port'),
+    logLevel: level(o['logLevel'], base.logLevel, 'logLevel'),
+    ...(defaultProvider === undefined ? {} : { defaultProvider }),
+    ...(defaultModel === undefined ? {} : { defaultModel }),
+    ...(defaultEffort === undefined ? {} : { defaultEffort }),
+    mcp: {
+      allowDirectDispatch: bool(
+        mcpRaw['allowDirectDispatch'],
+        base.mcp.allowDirectDispatch,
+        'mcp.allowDirectDispatch',
+      ),
     },
-    warnings,
-    path,
-    exists: true,
+    autoPublish: { enabled: bool(autoRaw['enabled'], base.autoPublish.enabled, 'autoPublish.enabled') },
+    workspace: {
+      ...(workspaceSetup === undefined ? {} : { setup: workspaceSetup }),
+      setupTimeoutMs: num(
+        wsRaw['setupTimeoutMs'],
+        base.workspace.setupTimeoutMs,
+        'workspace.setupTimeoutMs',
+      ),
+    },
+    plugins,
   };
 }
