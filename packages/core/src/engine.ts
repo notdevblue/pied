@@ -535,6 +535,7 @@ export class Engine {
               name: ev.name,
               input: ev.input,
               status: ev.status,
+              ...(ev.result === undefined ? {} : { result: ev.result }),
             });
             break;
           case 'ask':

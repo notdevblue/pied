@@ -128,6 +128,12 @@ export type AgentEvent =
       readonly name: string;
       readonly input: unknown;
       readonly status: 'start' | 'ok' | 'error';
+      /**
+       * What the tool returned, on `ok` and `error`. Emit it — a log that shows
+       * only what was attempted cannot explain why an agent is stuck, and the
+       * user watching is the fallback when it is.
+       */
+      readonly result?: string;
     }
   /** A question for the user. Resolve with `respond(requestId, {type:'answer'})`. */
   | {

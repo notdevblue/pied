@@ -70,7 +70,13 @@ function renderEvent(stored: StoredEvent<DomainEvent>): { cls: string; text: str
     case 'agent.output':
       return { cls: e.stream === 'thinking' ? 'thinking' : 'text', text: e.text };
     case 'agent.tool':
-      return { cls: 'tool', text: `${e.status === 'start' ? '→' : '·'} ${e.name} ${short(e.input)}` };
+      if (e.status === 'start') return { cls: 'tool', text: `→ ${e.name} ${short(e.input)}` };
+      // Results are what explain a stuck agent, so they are not collapsed to a
+      // status dot. Errors keep more of the text than successes.
+      return {
+        cls: e.status === 'error' ? 'error' : 'tool',
+        text: `${e.status === 'error' ? '✗' : '·'} ${e.name} ${clip(e.result ?? '', e.status === 'error' ? 800 : 200)}`,
+      };
     case 'agent.ask':
       return { cls: 'ask', text: `? ${e.question}` };
     case 'agent.approvalRequested':
@@ -108,6 +114,11 @@ function renderEvent(stored: StoredEvent<DomainEvent>): { cls: string; text: str
     default:
       return null;
   }
+}
+
+function clip(s: string, max: number): string {
+  const one = s.replace(/\s*\n\s*/g, ' ⏎ ').trim();
+  return one.length > max ? `${one.slice(0, max - 3)}...` : one;
 }
 
 function short(input: unknown): string {

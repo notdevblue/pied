@@ -75,6 +75,14 @@ export type DomainEvent =
       readonly name: string;
       readonly input: unknown;
       readonly status: 'start' | 'ok' | 'error';
+      /**
+       * What the tool returned, truncated. Present on `ok` and `error`.
+       *
+       * Without it the log shows what an agent was asked to do and never what
+       * happened, so a user watching an agent fail the same command four times
+       * cannot see why — which defeats the point of watching.
+       */
+      readonly result?: string;
     }
   | {
       readonly type: 'agent.ask';

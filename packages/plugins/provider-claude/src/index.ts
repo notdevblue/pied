@@ -21,6 +21,7 @@ import {
   type ProbeResult,
   type UserResponse,
 } from '@pied/plugin-api';
+import { decide, type PendingRequest } from './permissions.js';
 import { AsyncQueue } from './queue.js';
 import { toSdkTools } from './tools.js';
 
@@ -108,6 +109,33 @@ function buildToolOptions(
   return { mcpServers: servers, allowedTools: allowed };
 }
 
+/**
+ * Flatten a tool_result payload to text.
+ *
+ * Truncated from the end: a build failure puts the error last and the banner
+ * first, so keeping the head would keep the useless half.
+ */
+const MAX_RESULT_CHARS = 4000;
+
+function resultText(content: unknown): string {
+  const raw =
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content
+            .map((b) =>
+              typeof b === 'object' && b !== null && (b as { type?: string }).type === 'text'
+                ? String((b as { text?: unknown }).text ?? '')
+                : '',
+            )
+            .join('')
+        : '';
+  const trimmed = raw.trim();
+  return trimmed.length <= MAX_RESULT_CHARS
+    ? trimmed
+    : `...${trimmed.slice(-MAX_RESULT_CHARS)}`;
+}
+
 function commandOf(input: unknown): string | undefined {
   if (typeof input !== 'object' || input === null) return undefined;
   const cmd = (input as { command?: unknown }).command;
@@ -157,9 +185,16 @@ class ClaudeSession implements AgentSession {
 
   readonly #input = new AsyncQueue<SDKUserMessage>();
   readonly #pending = new Map<string, (r: PermissionResult) => void>();
-  /** Original AskUserQuestion inputs, needed to shape the answer correctly. */
-  readonly #asks = new Map<string, { input: Record<string, unknown>; question: string }>();
+  /**
+   * What each parked request originally asked for.
+   *
+   * Kept for *every* request, not only AskUserQuestion: an approval has to hand
+   * the tool back the input it approved, or the tool runs with none.
+   */
+  readonly #asks = new Map<string, PendingRequest>();
   readonly #guard: { re: RegExp; source: string }[];
+  /** tool_use id -> name, so a result can be labelled with the tool that ran. */
+  readonly #toolNames = new Map<string, string>();
   readonly #query: Query;
   #sessionId = '';
   #closed = false;
@@ -271,8 +306,6 @@ class ClaudeSession implements AgentSession {
 
     if (toolName === 'AskUserQuestion') {
       const parsed = parseAskInput(input);
-      // Keep the original input: the answer has to be handed back inside it,
-      // keyed by the question text, not as a loose field.
       this.#asks.set(requestId, { input, question: parsed.question });
       this.events.push({
         kind: 'ask',
@@ -281,6 +314,7 @@ class ClaudeSession implements AgentSession {
         ...(parsed.options.length === 0 ? {} : { options: parsed.options }),
       });
     } else {
+      this.#asks.set(requestId, { input });
       this.events.push({ kind: 'approve', requestId, tool: toolName, input });
     }
 
@@ -323,6 +357,7 @@ class ClaudeSession implements AgentSession {
           } else if (block.type === 'thinking') {
             this.events.push({ kind: 'thinking', text: block.thinking });
           } else if (block.type === 'tool_use') {
+            this.#toolNames.set(block.id, block.name);
             this.events.push({
               kind: 'tool',
               name: block.name,
@@ -330,6 +365,27 @@ class ClaudeSession implements AgentSession {
               status: 'start',
             });
           }
+        }
+        break;
+      }
+
+      // Tool results come back as a synthetic user turn. Dropping it left the
+      // log showing what an agent tried and never what happened, so a command
+      // that failed four different ways looked like four unexplained attempts.
+      case 'user': {
+        const content = msg.message.content;
+        if (typeof content === 'string') break;
+        for (const block of content) {
+          if (typeof block === 'string' || block.type !== 'tool_result') continue;
+          const name = this.#toolNames.get(block.tool_use_id) ?? 'tool';
+          this.#toolNames.delete(block.tool_use_id);
+          this.events.push({
+            kind: 'tool',
+            name,
+            input: {},
+            status: block.is_error ? 'error' : 'ok',
+            result: resultText(block.content),
+          });
         }
         break;
       }
@@ -370,29 +426,9 @@ class ClaudeSession implements AgentSession {
     if (!resolve) throw new Error(`no pending request ${requestId}`);
     this.#pending.delete(requestId);
 
-    switch (response.type) {
-      case 'approve':
-        resolve({ behavior: 'allow', updatedInput: {} });
-        break;
-      case 'deny':
-        resolve({
-          behavior: 'deny',
-          message: response.message ?? 'The user declined this action.',
-        });
-        break;
-      case 'answer': {
-        // AskUserQuestion expects the answer inside its own input, keyed by the
-        // question text — the tool's `answers` map. Returning a bare
-        // `{answer: "..."}` would be allowed but carry nothing the model reads.
-        const ask = this.#asks.get(requestId);
-        this.#asks.delete(requestId);
-        const updatedInput: Record<string, unknown> = ask
-          ? { ...ask.input, answers: { [ask.question]: response.text } }
-          : { answers: { answer: response.text } };
-        resolve({ behavior: 'allow', updatedInput });
-        break;
-      }
-    }
+    const pending = this.#asks.get(requestId) ?? { input: {} };
+    this.#asks.delete(requestId);
+    resolve(decide(pending, response) as PermissionResult);
   }
 
   async interrupt(): Promise<void> {

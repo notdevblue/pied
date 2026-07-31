@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 117 tests, no network, no real model calls
+npm test                 # 121 tests, no network, no real model calls
 ```
 
 ## The four invariants
@@ -99,6 +99,10 @@ packages/
   Exiting mid-close trips a libuv assertion on Windows.
 - **The daemon reports `projectDir` on `/health` and the client checks it.** One
   daemon serves one project but the port is global.
+- **An approval hands the tool back its original input.** `updatedInput` is what
+  the tool runs with, not a patch over what it asked for — approving with `{}`
+  runs `Bash` with no command. `provider-claude/src/permissions.ts` is a separate
+  tested function for exactly this reason.
 - **`workspace.setup` runs a command instead of linking dependencies in.** A
   shared `node_modules` would let one agent's `npm install` break another
   agent's build mid-run, with nothing in the log to attribute it to. Slower and
