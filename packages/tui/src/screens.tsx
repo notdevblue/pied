@@ -146,6 +146,7 @@ export function ProjectScreen({
   error: string | undefined;
 }) {
   const p = usePalette();
+  const live = project.status === 'connected';
   const width = cols - 2;
   const inputRows = choice ? 2 : wrap(draft.value, width - 3).length;
   const menuRows = slash && !choice ? Math.min(slash.length, 6) : 0;
@@ -166,25 +167,29 @@ export function ProjectScreen({
     <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
       <Box>
         <Text bold>{fit(project.entry.name, 24)}</Text>
-        <Text>{`  ${summarise(project.snapshot)}`}</Text>
+        <Text color={live ? undefined : p.attention}>
+          {`  ${live ? summarise(project.snapshot) : status(project)}`}
+        </Text>
         <Box flexGrow={1} />
         <Text color={p.muted}>esc back</Text>
       </Box>
       <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
 
       <Box flexDirection="column" height={feedHeight}>
-        {lines.length === 0 && <Empty />}
-        {visibleSlice(lines, shown, behind).map((l, i) => (
-          <Text key={i} {...l.style} wrap="truncate">
-            {l.text}
-          </Text>
-        ))}
-        {behind > 0 && <Text color={p.accent}>{`↑ ${behind} earlier`}</Text>}
+        {!live && <Unreachable project={project} />}
+        {live && lines.length === 0 && <Empty />}
+        {live &&
+          visibleSlice(lines, shown, behind).map((l, i) => (
+            <Text key={i} {...l.style} wrap="truncate">
+              {l.text}
+            </Text>
+          ))}
+        {live && behind > 0 && <Text color={p.accent}>{`↑ ${behind} earlier`}</Text>}
       </Box>
 
       <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
       {error && <Text color={p.danger}>{fit(error, width)}</Text>}
-      {choice ? (
+      {!live ? null : choice ? (
         <ChoiceRow title={choice.title} choices={choice.choices} focus={choice.focus} width={width} />
       ) : (
         <Prompt draft={draft} answerTo={answerTo} width={width} />
@@ -192,10 +197,41 @@ export function ProjectScreen({
       {slash && !choice && <SlashMenu commands={slash} width={width} />}
       <Text color={p.muted}>
         {fit(
-          choice ? '←→ choose · ⏎ do it · esc cancel' : footer(answerTo !== undefined, gateCount, gateAt),
+          !live
+            ? '⏎ try again · esc back'
+            : choice
+              ? '←→ choose · ⏎ do it · esc cancel'
+              : footer(answerTo !== undefined, gateCount, gateAt),
           width,
         )}
       </Text>
+    </Box>
+  );
+}
+
+function status(project: ProjectView): string {
+  return project.status === 'connecting' ? 'starting the daemon…' : 'not connected';
+}
+
+/**
+ * Why the conversation is empty.
+ *
+ * An unreachable project and a project nobody has asked anything look the same
+ * otherwise, and only one of them is worth typing into — pressing enter on a
+ * stopped project used to land you on a blank screen that explained nothing.
+ */
+function Unreachable({ project }: { project: ProjectView }) {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column">
+      <Text color={p.attention}>
+        {project.status === 'connecting'
+          ? `Starting the daemon for ${project.entry.name}…`
+          : `No daemon is answering on port ${project.entry.port}.`}
+      </Text>
+      {project.detail && <Text color={p.muted}>{project.detail}</Text>}
+      <Text> </Text>
+      <Text color={p.muted}>{project.entry.dir}</Text>
     </Box>
   );
 }

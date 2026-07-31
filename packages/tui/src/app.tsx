@@ -482,6 +482,14 @@ export function App({
 
     // --- the project screen: the input owns the keyboard --------------------
     const at = screen.dir;
+
+    // Nothing here works without a daemon, so the only key that does is the
+    // one that goes and gets one.
+    if (project && project.status !== 'connected') {
+      if (key.escape) return setScreen({ kind: 'projects' });
+      if (key.return) return fleet.connect(at, true);
+      return;
+    }
     const selected = openGates.find((g) => g.key === selectedGate);
     const empty = draft.value.length === 0;
 

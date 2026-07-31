@@ -320,6 +320,36 @@ describe('the drill-in', () => {
   });
 });
 
+/**
+ * A project you cannot reach.
+ *
+ * An empty conversation and an unreachable one looked identical, so pressing
+ * enter on a stopped project landed you on a blank screen that explained
+ * nothing and answered no key.
+ */
+describe('when the daemon is not there', () => {
+  it('says so, and offers the one key that helps', async () => {
+    const r = render(
+      createElement(App, {
+        entries: [DEAD],
+        startDir: DEAD.dir,
+        theme: 'dark' as const,
+        settings: { theme: 'dark' as const },
+        createClient: factory([]),
+      }),
+    );
+    rendered.push(r);
+    await tick(80);
+    await press(r, ENTER);
+    const frame = plain(r);
+    expect(frame).toContain('not connected');
+    expect(frame).toContain(`No daemon is answering on port ${DEAD.port}`);
+    expect(frame).toContain('⏎ try again · esc back');
+    // And it does not pretend there is somewhere to type.
+    expect(frame).not.toContain('what needs doing?');
+  });
+});
+
 describe('the frame', () => {
   /**
    * The guard for the bug this file was written after: a pane one row taller
