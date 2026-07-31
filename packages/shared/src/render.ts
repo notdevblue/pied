@@ -1,0 +1,95 @@
+import type { DomainEvent, StoredEvent, TaskSpec } from './events.js';
+
+/**
+ * One event, one line — shared by every surface that draws the log.
+ *
+ * This lives here rather than in the browser because the terminal draws the
+ * same log. Two switches over `DomainEvent` would mean a new event type shows
+ * up in one surface and silently vanishes from the other; `workspace.setup`
+ * would have been exactly that.
+ *
+ * The category is semantic, not presentational. Web maps it to a CSS class,
+ * the TUI maps it to a colour — neither mapping belongs in this file.
+ */
+export type LineCategory =
+  | 'text'
+  | 'thinking'
+  | 'tool'
+  | 'state'
+  | 'ask'
+  | 'answer'
+  | 'denied'
+  | 'error';
+
+export interface RenderedLine {
+  readonly category: LineCategory;
+  readonly text: string;
+}
+
+/** null means "this event is not worth a line" — not an error. */
+export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | null {
+  const e = stored.event;
+  switch (e.type) {
+    case 'agent.output':
+      return { category: e.stream === 'thinking' ? 'thinking' : 'text', text: e.text };
+    case 'agent.tool':
+      if (e.status === 'start') return { category: 'tool', text: `→ ${e.name} ${short(e.input)}` };
+      // Results are what explain a stuck agent, so they are not collapsed to a
+      // status dot. Errors keep more of the text than successes.
+      return {
+        category: e.status === 'error' ? 'error' : 'tool',
+        text: `${e.status === 'error' ? '✗' : '·'} ${e.name} ${clip(e.result ?? '', e.status === 'error' ? 800 : 200)}`,
+      };
+    case 'agent.ask':
+      return { category: 'ask', text: `? ${e.question}` };
+    case 'agent.approvalRequested':
+      return { category: 'ask', text: `? permission: ${e.tool}` };
+    case 'agent.responded':
+      return {
+        category: 'answer',
+        text: `you: ${e.response.type === 'answer' ? e.response.text : e.response.type}`,
+      };
+    case 'agent.state':
+      return { category: 'state', text: `${e.from} → ${e.to}${e.reason ? ` (${e.reason})` : ''}` };
+    case 'guard.denied':
+      return { category: 'denied', text: `blocked: ${e.command}` };
+    case 'agent.error':
+      return { category: 'error', text: e.message };
+    case 'publish.requested':
+      return { category: 'state', text: `${e.changedFiles.length} file(s) ready for review` };
+    case 'publish.approved':
+      return { category: 'state', text: `you approved the publish (${e.origin})` };
+    case 'publish.completed':
+      return { category: e.ok ? 'state' : 'error', text: e.detail };
+    case 'workspace.acquired':
+      return { category: 'state', text: `workspace ${e.root}` };
+    case 'workspace.setup':
+      // Without this a dispatch that spends minutes on `npm ci` looks hung.
+      switch (e.phase) {
+        case 'start':
+          return { category: 'tool', text: `→ preparing workspace: ${e.command}` };
+        case 'ok':
+          return { category: 'state', text: `workspace ready (${e.detail ?? 'ok'})` };
+        case 'failed':
+          return { category: 'error', text: `workspace setup failed: ${e.detail ?? ''}` };
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+
+export function clip(s: string, max: number): string {
+  const one = s.replace(/\s*\n\s*/g, ' ⏎ ').trim();
+  return one.length > max ? `${one.slice(0, max - 3)}...` : one;
+}
+
+export function short(input: unknown): string {
+  const s = typeof input === 'string' ? input : JSON.stringify(input);
+  return s.length > 120 ? `${s.slice(0, 117)}...` : s;
+}
+
+/** The label a surface shows for an agent. `title` is allowed to be empty. */
+export function agentLabel(spec: TaskSpec): string {
+  return spec.title || spec.instruction.slice(0, 40);
+}

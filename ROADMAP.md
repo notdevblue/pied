@@ -61,10 +61,16 @@ and a restart. An agent cannot kill the daemon it is running under.
 actually run; `codex login` and `p4 login` are browser or credential flows.
 `doctor` marks these `automatable: false` and so do we.
 
-**Looking at the browser.** The web SPA renders correctly today, but "does this
-read well" is not a thing an agent can answer. It is also where the
-`approvals is undefined` crash came from — `vite build` does not type-check, so
-the browser is the only place some faults appear.
+**Looking at the browser, or at the terminal.** The web SPA renders correctly
+today, but "does this read well" is not a thing an agent can answer. It is also
+where the `approvals is undefined` crash came from — `vite build` does not
+type-check, so the browser is the only place some faults appear.
+
+`pied tui` has the same shape of gap and one more: it refuses to start without a
+TTY, on purpose, so nothing that runs it in a pipe can confirm it. Its layout is
+covered by render tests that assert on the frame — which is how the pinned block
+overflowing its pane by one row was found — but key repeat, resize, and how the
+colours land on a real terminal need a person at one.
 
 **Anything that decides what Pied is for.** Whether autonomy mode should ever
 default on, which model each provider should prefer, whether `p4` pool size 4 is
@@ -87,6 +93,9 @@ Small, real, and each one found by using the thing rather than reading it.
 - **A proposed plan has no expiry.** Reject it or it sits in `status` forever.
 - **`pied propose --file` accepts a bare JSON array with no schema validation.**
   A typo in a field name is silently dropped rather than refused.
+- **Both observers hold the whole event log in memory.** The web and the TUI
+  each pull `query.events` from seq 0 and keep everything. Fine for a session,
+  not for a TUI left open for a week.
 - **No version check between a daemon and the build a CLI came from.** The
   daemon holds its plugins in memory, so after `npm run build` it keeps serving
   the old ones until restarted, with nothing saying so.

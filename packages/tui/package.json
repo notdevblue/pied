@@ -1,0 +1,22 @@
+{
+  "name": "@pied/tui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc --build"
+  },
+  "//": "No dependency runs the other way. `pied tui` resolves this build by path, the way it already resolves the web build, because a cycle would break tsc --build.",
+  "dependencies": {
+    "@pied/cli": "0.1.0",
+    "@pied/plugin-api": "0.1.0",
+    "@pied/shared": "0.1.0",
+    "ink": "^5.1.0",
+    "react": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.17",
+    "ink-testing-library": "^4.0.0"
+  }
+}

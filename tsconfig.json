@@ -5,6 +5,7 @@
     { "path": "packages/shared" },
     { "path": "packages/core" },
     { "path": "packages/cli" },
+    { "path": "packages/tui" },
     { "path": "packages/plugins/provider-claude" },
     { "path": "packages/plugins/vcs-git" },
     { "path": "packages/plugins/vcs-p4" },

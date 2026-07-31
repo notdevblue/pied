@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { DoctorReport } from '@pied/plugin-api';
 import type { AgentSnapshot, CommandResults, DomainEvent, StoredEvent } from '@pied/shared';
-import { agentLabel } from './daemon.js';
+import { agentLabel, renderEvent } from '@pied/shared';
 
 export type PluginRow = CommandResults['plugin.list']['plugins'][number];
 
@@ -54,7 +54,7 @@ export function TabBar({
           >
             <span className={`dot state-${a.state}`} aria-hidden />
             {a.kind === 'orchestrator' && <span className="kind">plan</span>}
-            <span className="tab-title">{agentLabel(a)}</span>
+            <span className="tab-title">{agentLabel(a.spec)}</span>
             {/* A waiting question is the one thing a user must not scroll to find. */}
             {waiting > 0 && <span className="badge">{waiting}</span>}
           </button>
@@ -62,68 +62,6 @@ export function TabBar({
       })}
     </nav>
   );
-}
-
-function renderEvent(stored: StoredEvent<DomainEvent>): { cls: string; text: string } | null {
-  const e = stored.event;
-  switch (e.type) {
-    case 'agent.output':
-      return { cls: e.stream === 'thinking' ? 'thinking' : 'text', text: e.text };
-    case 'agent.tool':
-      if (e.status === 'start') return { cls: 'tool', text: `→ ${e.name} ${short(e.input)}` };
-      // Results are what explain a stuck agent, so they are not collapsed to a
-      // status dot. Errors keep more of the text than successes.
-      return {
-        cls: e.status === 'error' ? 'error' : 'tool',
-        text: `${e.status === 'error' ? '✗' : '·'} ${e.name} ${clip(e.result ?? '', e.status === 'error' ? 800 : 200)}`,
-      };
-    case 'agent.ask':
-      return { cls: 'ask', text: `? ${e.question}` };
-    case 'agent.approvalRequested':
-      return { cls: 'ask', text: `? permission: ${e.tool}` };
-    case 'agent.responded':
-      return {
-        cls: 'answer',
-        text: `you: ${e.response.type === 'answer' ? e.response.text : e.response.type}`,
-      };
-    case 'agent.state':
-      return { cls: 'state', text: `${e.from} → ${e.to}${e.reason ? ` (${e.reason})` : ''}` };
-    case 'guard.denied':
-      return { cls: 'denied', text: `blocked: ${e.command}` };
-    case 'agent.error':
-      return { cls: 'error', text: e.message };
-    case 'publish.requested':
-      return { cls: 'state', text: `${e.changedFiles.length} file(s) ready for review` };
-    case 'publish.approved':
-      return { cls: 'state', text: `you approved the publish (${e.origin})` };
-    case 'publish.completed':
-      return { cls: e.ok ? 'state' : 'error', text: e.detail };
-    case 'workspace.acquired':
-      return { cls: 'state', text: `workspace ${e.root}` };
-    case 'workspace.setup':
-      // Without this a dispatch that spends minutes on `npm ci` looks hung.
-      switch (e.phase) {
-        case 'start':
-          return { cls: 'tool', text: `→ preparing workspace: ${e.command}` };
-        case 'ok':
-          return { cls: 'state', text: `workspace ready (${e.detail ?? 'ok'})` };
-        case 'failed':
-          return { cls: 'error', text: `workspace setup failed: ${e.detail ?? ''}` };
-      }
-      return null;
-    default:
-      return null;
-  }
-}
-
-function clip(s: string, max: number): string {
-  const one = s.replace(/\s*\n\s*/g, ' ⏎ ').trim();
-  return one.length > max ? `${one.slice(0, max - 3)}...` : one;
-}
-
-function short(input: unknown): string {
-  const s = typeof input === 'string' ? input : JSON.stringify(input);
-  return s.length > 120 ? `${s.slice(0, 117)}...` : s;
 }
 
 export function AgentTab({
@@ -147,7 +85,7 @@ export function AgentTab({
     <section className="agent">
       <header className="agent-head">
         <div>
-          <h2>{agentLabel(agent)}</h2>
+          <h2>{agentLabel(agent.spec)}</h2>
           <p className="muted">
             {agent.state} · {agent.spec.provider}
             {agent.spec.model ? ` · ${agent.spec.model}` : ''}
@@ -200,8 +138,10 @@ export function AgentTab({
         {events.map((stored) => {
           const line = renderEvent(stored);
           if (!line) return null;
+          // The category is semantic; the CSS class name happening to match it
+          // is this surface's mapping, not something @pied/shared decides.
           return (
-            <div key={stored.seq} className={`line ${line.cls}`}>
+            <div key={stored.seq} className={`line ${line.category}`}>
               {line.text}
             </div>
           );

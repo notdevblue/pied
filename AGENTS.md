@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 121 tests, no network, no real model calls
+npm test                 # 158 tests, no network, no real model calls
 ```
 
 ## The four invariants
@@ -70,7 +70,8 @@ packages/
   plugin-api/   the ONLY package a plugin may import. Changing it is a breaking change.
   shared/       command union, COMMAND_POLICY, domain events, agent states
   core/         event log, projection, plugin host, engine, bus, daemon, doctor
-  cli/          pied ... — every command non-interactive, every command --json
+  cli/          pied ... — non-interactive and --json, except `pied tui`
+  tui/          ink dashboard for the terminal; loaded by path, only by `pied tui`
   web/          React SPA served by the daemon; an observer that can come and go
   plugins/      bundled plugins, loaded by the same loader as user plugins
 ```
@@ -99,6 +100,21 @@ packages/
   Exiting mid-close trips a libuv assertion on Windows.
 - **The daemon reports `projectDir` on `/health` and the client checks it.** One
   daemon serves one project but the port is global.
+- **`pied tui` is the one interactive command, and it adds no capability the
+  non-interactive ones lack.** Every keystroke marshals a `Command` and calls the
+  same bus over the same socket, identifying as `cli`. There is no `tui` origin:
+  `Origin` encodes authority, not provenance, and a fourth human surface would be
+  a fourth `COMMAND_POLICY` row free to drift from `web` and `cli`. `--json` exits
+  2 and a non-TTY fails immediately, so the "every command has --json" promise
+  stays true by construction rather than by exception.
+- **`packages/tui` is resolved by file path, not imported as `@pied/tui`.** It
+  depends on the CLI for the daemon client, so a dependency back would be a cycle
+  — which npm tolerates and `tsc --build` does not. Same trick `webDir()` already
+  uses, and it keeps ink out of every other command's module graph.
+- **`renderEvent` lives in `@pied/shared`, which otherwise holds no rendering.**
+  Two switches over `DomainEvent` means the next event type appears in one
+  surface and silently vanishes from the other. It returns a semantic category;
+  the web maps it to a CSS class and the TUI to a colour.
 - **An approval hands the tool back its original input.** `updatedInput` is what
   the tool runs with, not a patch over what it asked for — approving with `{}`
   runs `Bash` with no command. `provider-claude/src/permissions.ts` is a separate
@@ -175,6 +191,7 @@ Rules:
 ./pied schema config|events|protocol|plugin
 ./pied plugin list [--json]
 ./pied daemon [--port N]               foreground; other commands auto-start it
+./pied tui                             the dashboard in this terminal
 ./pied open                            browser
 ./pied status [--json]
 ./pied events [--since N] [--json]     one-shot dump
@@ -223,7 +240,7 @@ one and approving it dispatches the agents that do the work.
 
 Phase 2 in progress: orchestrator and the conflict/rebase path are in; the
 Perforce workspace pool is not. One provider (`claude`), one VCS (`git`), no
-extensions, no MCP surface yet.
+extensions, no MCP surface yet. Three surfaces: web, CLI, and the TUI.
 
 Verified by execution, not just compilation:
 

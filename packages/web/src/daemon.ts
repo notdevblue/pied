@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
-  AgentSnapshot,
   ClientMessage,
   Command,
   CommandResults,
@@ -137,8 +136,4 @@ export function eventsForAgent(
   agentId: string,
 ): StoredEvent<DomainEvent>[] {
   return events.filter((e) => 'agentId' in e.event && e.event.agentId === agentId);
-}
-
-export function agentLabel(a: AgentSnapshot): string {
-  return a.spec.title || a.spec.instruction.slice(0, 40);
 }

@@ -166,6 +166,9 @@ export class DaemonClient {
           }),
         ),
       );
+      ws.on('close', () => {
+        for (const h of this.#closeHandlers) h();
+      });
       ws.on('message', (raw) => {
         let msg: ServerMessage;
         try {
@@ -183,9 +186,22 @@ export class DaemonClient {
   }
 
   readonly #eventHandlers: ((m: ServerMessage) => void)[] = [];
+  readonly #closeHandlers: (() => void)[] = [];
 
   onMessage(handler: (m: ServerMessage) => void): void {
     this.#eventHandlers.push(handler);
+  }
+
+  /**
+   * Fires when the daemon goes away.
+   *
+   * A one-shot command never needs this — it has already printed and exited.
+   * A long-lived surface does: a TUI that keeps drawing a snapshot from twenty
+   * minutes ago, because nothing told it the socket died, is worse than one
+   * that says so.
+   */
+  onClose(handler: () => void): void {
+    this.#closeHandlers.push(handler);
   }
 
   async execute<C extends Command>(command: C): Promise<CommandResults[C['type']]> {

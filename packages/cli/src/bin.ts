@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   ConfigEditError,
@@ -18,13 +18,13 @@ import {
   type SchemaName,
 } from '@pied/core';
 import type { TaskSpec } from '@pied/shared';
-import { CliError, DaemonClient } from './client.js';
+import { CliError, DaemonClient, type ClientOptions } from './client.js';
 import { emitError, emitJson, emitLine, renderDoctor, renderStatus } from './output.js';
 
 const HELP = `pied — agent orchestrator
 
-  Every command is non-interactive and accepts --json. Logs go to stderr,
-  payloads to stdout, so \`pied <cmd> --json | jq\` works unfiltered.
+  Every command but \`tui\` is non-interactive and accepts --json. Logs go to
+  stderr, payloads to stdout, so \`pied <cmd> --json | jq\` works unfiltered.
 
 setup
   pied doctor [--json]            diagnose; every problem carries the next command to run
@@ -37,6 +37,7 @@ setup
 
 running
   pied daemon [--port N]          run the daemon in the foreground
+  pied tui                        the dashboard, in this terminal
   pied open                       start the daemon if needed and open the browser
   pied events [--since N] [--json]  dump the event log and exit
   pied attach [--since N]         stream the event log as JSONL (runs until killed)
@@ -65,6 +66,27 @@ exit codes
 function webDir(): string | undefined {
   const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist');
   return existsSync(dir) ? dir : undefined;
+}
+
+/**
+ * The TUI is reached by path, not by import specifier.
+ *
+ * `@pied/tui` depends on this package for the daemon client, so declaring it as
+ * a dependency here would be a cycle — which npm tolerates and `tsc --build`
+ * does not. Resolving the built entry relative to this file is the same trick
+ * `webDir` already uses for the SPA, and it keeps ink out of the module graph
+ * of every other command.
+ */
+function tuiEntry(): string | undefined {
+  const entry = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '..',
+    '..',
+    'tui',
+    'dist',
+    'index.js',
+  );
+  return existsSync(entry) ? entry : undefined;
 }
 
 function openBrowser(url: string): void {
@@ -195,6 +217,46 @@ async function main(argv: string[]): Promise<number> {
     process.on('SIGINT', () => void shutdown());
     process.on('SIGTERM', () => void shutdown());
     await new Promise<never>(() => {}); // run until signalled
+  }
+
+  if (cmd === 'tui') {
+    // The one interactive command, and the only one that owns its own client —
+    // it holds the socket open for as long as the user is looking at it.
+    if (asJson) {
+      throw new CliError(
+        {
+          code: 'usage',
+          message: '`pied tui` is interactive and has no --json form',
+          hint: 'Use `pied status --json` for a snapshot, or `pied attach` for the stream.',
+        },
+        2,
+      );
+    }
+    // Without this an agent that runs `pied tui` in a pipe waits forever on a
+    // keypress that can never arrive — the non-terminating loop the doctor fix
+    // contract exists to prevent, in a different costume.
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new CliError(
+        {
+          code: 'tui.noTty',
+          message: '`pied tui` needs a terminal, and this is not one',
+          hint: 'Headless: `pied status --json` for a snapshot, `pied attach` to follow the log.',
+        },
+        2,
+      );
+    }
+    const entry = tuiEntry();
+    if (entry === undefined) {
+      throw new CliError({
+        code: 'tui.notBuilt',
+        message: 'the TUI is not built',
+        hint: 'Run `npm run build` at the repo root.',
+      });
+    }
+    const mod = (await import(pathToFileURL(entry).href)) as {
+      runTui: (o: ClientOptions) => Promise<number>;
+    };
+    return await mod.runTui({ port, projectDir, autoStart: values['no-start'] !== true });
   }
 
   // --- everything below talks to the daemon --------------------------------
