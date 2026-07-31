@@ -38,7 +38,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 229 tests, no network, no real model calls
+npm test                 # 231 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal

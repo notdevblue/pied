@@ -111,6 +111,24 @@ export function useFleet(
     });
   }
 
+  /**
+   * Sockets belonging to projects that are no longer registered.
+   *
+   * The map only ever grew, which was fine while the registry only ever grew.
+   * Removing one left its slot — and therefore its row — on screen until the
+   * next launch, because closing a client is a side effect and cannot happen
+   * while rendering. The list below is built from `entries`, so the row goes
+   * immediately and this only has to catch up with the socket.
+   */
+  useEffect(() => {
+    for (const [dir, slot] of slots.current) {
+      if (entries.some((e) => e.dir === dir)) continue;
+      if (slot.refreshTimer) clearTimeout(slot.refreshTimer);
+      slot.client?.close();
+      slots.current.delete(dir);
+    }
+  }, [entries]);
+
   const attach = useCallback(
     (dir: string, autoStart: boolean) => {
       const slot = slots.current.get(dir);
@@ -218,15 +236,20 @@ export function useFleet(
     [render],
   );
 
-  const projects: ProjectView[] = [...slots.current.values()].map((s) => ({
-    entry: s.entry,
-    status: s.status,
-    startedAt: s.startedAt,
-    detail: s.detail,
-    snapshot: s.snapshot,
-    events: s.events,
-    collapsed: s.collapsed,
-  }));
+  // Driven by `entries`, not by the slot map: the registry decides which
+  // projects exist and a slot only carries what is known about a live one.
+  const projects: ProjectView[] = entries.map((entry) => {
+    const s = slots.current.get(entry.dir);
+    return {
+      entry,
+      status: s?.status ?? 'offline',
+      startedAt: s?.startedAt,
+      detail: s?.detail,
+      snapshot: s?.snapshot ?? EMPTY,
+      events: s?.events ?? [],
+      collapsed: s?.collapsed ?? false,
+    };
+  });
 
   return { projects, connect: attach, toggleCollapse, execute };
 }

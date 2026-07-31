@@ -139,6 +139,8 @@ export function App({
   const [lastModel, setLastModel] = useState('');
 
   const projects = fleet.projects;
+  // Removing the last row would otherwise leave the cursor past the end.
+  const listAt = Math.min(listCursor, Math.max(0, projects.length - 1));
   const dir = 'dir' in screen ? screen.dir : undefined;
   const project = projects.find((p) => p.entry.dir === dir);
 
@@ -214,7 +216,6 @@ export function App({
             try {
               forgetProject(at);
               setRegistered((rs) => rs.filter((r) => r.dir !== at));
-              setListCursor((c) => Math.max(0, c - 1));
               setError(undefined);
             } catch (err) {
               setError(err instanceof Error ? err.message : String(err));
@@ -456,18 +457,18 @@ export function App({
         setError(undefined);
         return setScreen({
           kind: 'browse',
-          state: startAt(projects[listCursor]?.entry.dir ?? startDir),
+          state: startAt(projects[listAt]?.entry.dir ?? startDir),
         });
       }
       // Safe as bare letters here: this screen has no input to type into and
       // the footer prints both.
       if (input === 'x') {
-        const chosen = projects[listCursor];
+        const chosen = projects[listAt];
         if (chosen) removeProject(chosen.entry.dir, chosen.entry.name);
         return;
       }
       if (key.return) {
-        const chosen = projects[listCursor];
+        const chosen = projects[listAt];
         if (chosen) openProject(chosen.entry.dir);
       }
       return;
@@ -623,7 +624,7 @@ export function App({
         screen,
         projects,
         project,
-        listCursor,
+        listCursor: listAt,
         feed,
         selectedGate,
         draft,

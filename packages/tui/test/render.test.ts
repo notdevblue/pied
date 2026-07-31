@@ -363,6 +363,41 @@ describe('removing a project', () => {
     expect(plain(r)).not.toContain('Remove pied from the list?');
     expect(plain(r)).toContain('pied');
   });
+
+  /**
+   * A row is one row.
+   *
+   * A daemon's error can be a paragraph, and this screen is exactly as tall as
+   * the terminal — an untruncated one wrapped to four lines and pushed the
+   * confirm dialog off the bottom, so pressing x looked like it did nothing.
+   */
+  it('keeps a long failure on a single row', async () => {
+    const r = await open();
+    await tick(60);
+    const frame = plain(r);
+    expect(frame.split('\n').length).toBeLessThanOrEqual(24);
+    // The footer is what gets pushed off, so it is the thing to check for.
+    expect(frame).toContain('ctrl+c quit');
+  });
+
+  /**
+   * The row has to go on the keystroke, not on the next launch.
+   *
+   * The fleet's slot map only ever grew — fine while the registry only ever
+   * grew — and the list was built from it, so a removed project stayed on
+   * screen. The list comes from the registry now and the map catches up after.
+   */
+  it('drops the row as soon as it is confirmed', async () => {
+    const r = await open();
+    // Move to the second project so the first stays as a control.
+    await press(r, DOWN);
+    expect(plain(r)).toContain('vantage');
+    await press(r, 'x');
+    await press(r, RIGHT, ENTER);
+    const after = plain(r);
+    expect(after).not.toContain('vantage');
+    expect(after).toContain('pied');
+  });
 });
 
 describe('the frame', () => {

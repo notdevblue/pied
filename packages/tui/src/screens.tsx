@@ -53,8 +53,14 @@ export function ProjectsScreen({
             <Text inverse={on} bold={on} color={up ? undefined : p.muted}>
               {` ${on ? '▸' : ' '} ${fit(project.entry.name, 20).padEnd(20)} ${where.padEnd(6)} `}
             </Text>
-            <Text color={up ? undefined : p.muted}>
-              {up ? summarise(project.snapshot) : (project.detail ?? 'no daemon running')}
+            {/* Truncated, because a daemon's error message can be a paragraph
+                and this screen is exactly as tall as the terminal. One row
+                wrapping to four pushed the confirm dialog off the bottom. */}
+            <Text color={up ? undefined : p.muted} wrap="truncate">
+              {fit(
+                up ? summarise(project.snapshot) : (project.detail ?? 'no daemon running'),
+                Math.max(1, cols - 33),
+              )}
             </Text>
           </Box>
         );
