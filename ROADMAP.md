@@ -115,9 +115,10 @@ Small, real, and each one found by using the thing rather than reading it.
 - **Both observers hold the whole event log in memory.** The web and the TUI
   each pull `query.events` from seq 0 and keep everything. Fine for a session,
   not for a TUI left open for a week.
-- **No version check between a daemon and the build a CLI came from.** The
-  daemon holds its plugins in memory, so after `npm run build` it keeps serving
-  the old ones until restarted, with nothing saying so.
+- **Only the TUI notices a daemon older than the build.** It compares
+  `startedAt` from `/health` against its own entry's mtime and says so; a CLI
+  command talking to the same stale daemon gets the old plugins with nothing
+  saying so.
 
 ---
 

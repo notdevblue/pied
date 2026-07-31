@@ -372,9 +372,10 @@ one and approving it dispatches the agents that do the work.
 
 ## Current scope
 
-Phase 2 in progress: orchestrator and the conflict/rebase path are in; the
-Perforce workspace pool is not. One provider (`claude`), one VCS (`git`), no
-extensions, no MCP surface yet. Three surfaces: web, CLI, and the TUI.
+Phase 2 is done: the orchestrator, the conflict/rebase path and the Perforce
+workspace pool are all in. One provider (`claude`), two VCS plugins (`git`,
+`p4`), one extension (`ext-gitlab`), no MCP surface yet. Three surfaces: web,
+CLI, and the TUI, which spans projects.
 
 Verified by execution, not just compilation:
 
@@ -391,7 +392,8 @@ edit only trains the user to click through — a one-file task needed four
 approvals before this changed. Bash still reaches `canUseTool`, and the
 PreToolUse guard runs under every permission mode.
 
-Not built yet: the orchestrator agent, `vcs-p4` and its workspace pool, the MCP
-server, `provider-codex`, `provider-ollama`, and the Sentry/URL-fetch/Slack
-extensions. The contracts they need already exist in `plugin-api` and
-`COMMAND_POLICY`; do not invent parallel ones.
+Not built yet: the MCP server, `provider-codex`, both `provider-ollama`
+variants, the Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/
+`validate`. The contracts they need already exist in `plugin-api` and
+`COMMAND_POLICY`; do not invent parallel ones. `plans/` holds them as
+`pied propose --file` inputs.
