@@ -7,7 +7,7 @@ change leave your machine without you approving it.
 Requires Node.js 22+ and git.
 
 ```sh
-npm install && npm run build && npm run build -w @pied/web
+npm install && npm run build
 ./pied doctor            # pied.cmd on PowerShell/cmd
 ```
 
