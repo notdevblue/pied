@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "//build": "tsc first: vite strips types with esbuild and never checks them, so a change to @pied/shared would otherwise only surface as a runtime crash in the browser",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
     "dev": "vite"
   },
   "dependencies": {

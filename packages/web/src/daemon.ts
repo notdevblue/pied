@@ -27,7 +27,13 @@ export interface DaemonState {
   readonly events: readonly StoredEvent<DomainEvent>[];
 }
 
-const EMPTY: StatusSnapshot = { agents: [], plans: [], capacity: null };
+/**
+ * What the UI renders before `hello` arrives.
+ *
+ * Every list here must exist and be empty rather than absent — the components
+ * read `.length` on first paint, well before the daemon has answered.
+ */
+const EMPTY: StatusSnapshot = { agents: [], plans: [], approvals: [], capacity: null };
 
 export function useDaemon(): DaemonState & {
   execute: <C extends Command>(command: C) => Promise<CommandResults[C['type']]>;

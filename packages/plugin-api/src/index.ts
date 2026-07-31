@@ -19,6 +19,7 @@ export type {
   AgentSession,
   AgentSpec,
   GuardPolicy,
+  HostTool,
   ProbeResult,
   Usage,
   UserResponse,

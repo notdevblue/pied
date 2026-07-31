@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer, query } from '@anthropic-ai/claude-agent-sdk';
 import type {
   HookJSONOutput,
+  McpServerConfig as SdkMcpServerConfig,
   PermissionResult,
   Query,
   SDKMessage,
@@ -21,6 +22,7 @@ import {
   type UserResponse,
 } from '@pied/plugin-api';
 import { AsyncQueue } from './queue.js';
+import { toSdkTools } from './tools.js';
 
 /**
  * Claude Code provider, built on @anthropic-ai/claude-agent-sdk.
@@ -41,6 +43,25 @@ import { AsyncQueue } from './queue.js';
 
 const KNOWN_MODELS = ['fable', 'opus', 'sonnet', 'haiku'];
 
+/**
+ * Everything that can change something, refused by name.
+ *
+ * A read-only session (the orchestrator) runs in the user's actual checkout
+ * rather than a worktree, so there is no isolation to fall back on. Denying the
+ * mutating tools outright is enforceable in a way that inspecting their
+ * arguments is not — there is no `Bash` invocation clever enough to get around
+ * `Bash` not being available.
+ */
+const MUTATING_TOOLS = [
+  'Bash',
+  'Write',
+  'Edit',
+  'MultiEdit',
+  'NotebookEdit',
+  'KillShell',
+  'BashOutput',
+];
+
 function compilePatterns(policy: GuardPolicy): { re: RegExp; source: string }[] {
   const out: { re: RegExp; source: string }[] = [];
   for (const source of policy.deniedCommandPatterns) {
@@ -51,6 +72,40 @@ function compilePatterns(policy: GuardPolicy): { re: RegExp; source: string }[] 
     }
   }
   return out;
+}
+
+const HOST_TOOL_SERVER = 'pied';
+
+/**
+ * Attach extension-contributed capability to a session.
+ *
+ * Host tools run in this process through an in-process MCP server; external MCP
+ * servers are passed through as configuration. Both end up namespaced by the SDK
+ * as `mcp__<server>__<tool>`, and read-only sessions must still be able to call
+ * them — so the names are added to `allowedTools` explicitly rather than relying
+ * on the deny list not catching them.
+ */
+function buildToolOptions(
+  spec: AgentSpec,
+  logger: PluginHostApi['logger'],
+): { mcpServers?: Record<string, SdkMcpServerConfig>; allowedTools?: string[] } {
+  const servers: Record<string, SdkMcpServerConfig> = {
+    ...(spec.mcpServers as Record<string, SdkMcpServerConfig> | undefined),
+  };
+  const allowed: string[] = [];
+
+  const hostTools = spec.tools ?? [];
+  if (hostTools.length > 0) {
+    const sdkTools = toSdkTools(hostTools, logger);
+    if (sdkTools.length > 0) {
+      servers[HOST_TOOL_SERVER] = createSdkMcpServer({ name: HOST_TOOL_SERVER, tools: sdkTools });
+      for (const t of hostTools) allowed.push(`mcp__${HOST_TOOL_SERVER}__${t.definition.name}`);
+    }
+  }
+  for (const name of Object.keys(spec.mcpServers ?? {})) allowed.push(`mcp__${name}`);
+
+  if (Object.keys(servers).length === 0) return {};
+  return { mcpServers: servers, allowedTools: allowed };
 }
 
 function commandOf(input: unknown): string | undefined {
@@ -131,13 +186,14 @@ class ClaudeSession implements AgentSession {
         // needed four approvals before this was changed. Bash and other tools
         // still reach canUseTool, and the PreToolUse guard runs regardless of
         // permission mode, so publish stays blocked.
-        permissionMode: 'acceptEdits',
-        disallowedTools: [
-          'Bash(git push:*)',
-          'Bash(p4 submit:*)',
-          'Bash(p4 shelve:*)',
-          'Bash(gh pr create:*)',
-        ],
+        permissionMode: spec.guard.readOnly ? 'default' : 'acceptEdits',
+        disallowedTools: spec.guard.readOnly
+          ? MUTATING_TOOLS
+          : ['Bash(git push:*)', 'Bash(p4 submit:*)', 'Bash(p4 shelve:*)', 'Bash(gh pr create:*)'],
+        ...(spec.outputSchema === undefined
+          ? {}
+          : { outputFormat: { type: 'json_schema', schema: spec.outputSchema } }),
+        ...buildToolOptions(spec, host.logger),
         hooks: {
           PreToolUse: [{ hooks: [async (input) => this.#preToolUse(input)] }],
         },
@@ -287,7 +343,13 @@ class ClaudeSession implements AgentSession {
                 costUsd: msg.total_cost_usd,
               }
             : undefined;
-        this.events.push({ kind: 'done', ...(usage === undefined ? {} : { usage }) });
+        const structured =
+          msg.subtype === 'success' ? (msg as { structured_output?: unknown }).structured_output : undefined;
+        this.events.push({
+          kind: 'done',
+          ...(usage === undefined ? {} : { usage }),
+          ...(structured === undefined ? {} : { structuredOutput: structured }),
+        });
         break;
       }
 
@@ -358,6 +420,8 @@ class ClaudeAdapter implements AgentAdapter {
     resume: true,
     interrupt: true,
     steer: true,
+    structuredOutput: true,
+    customTools: true,
     guard: 'native',
   } as const;
 

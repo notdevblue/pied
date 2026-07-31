@@ -1,3 +1,5 @@
+import type { DoctorCheck } from './doctor.js';
+
 export interface Disposable {
   dispose(): void;
 }
@@ -38,7 +40,10 @@ export interface PublishEvent {
 export interface ApprovalRequest {
   readonly title: string;
   readonly detail: string;
-  /** Shown to the user so they know what leaves the machine. */
+  /**
+   * Where this is going — a host, a channel, a URL. Shown verbatim so the user
+   * can see what leaves the machine before saying yes.
+   */
   readonly outboundTo?: string;
 }
 
@@ -51,6 +56,15 @@ export interface ApprovalRequest {
 export interface ExtensionContext {
   registerMcpServer(name: string, config: McpServerConfig, scope: McpScope): Disposable;
   registerOrchestratorTool(tool: ToolDefinition, run: ToolHandler): Disposable;
+  /**
+   * Report health into `pied doctor`.
+   *
+   * An extension that depends on an external CLI or a login has to be able to
+   * say so, or the diagnose → fix → diagnose loop has a blind spot exactly where
+   * setup usually fails. The callback must not throw; a rejection is reported as
+   * a failed check rather than taking the report down.
+   */
+  registerDoctorCheck(run: () => Promise<readonly DoctorCheck[]>): Disposable;
   onAgentStateChange(handler: (e: AgentStateEvent) => void): Disposable;
   onPublished(handler: (e: PublishEvent) => void): Disposable;
   /**

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  AgentAdapter,
   AgentSession,
   ApprovalRequest,
   DoctorReport,
@@ -22,14 +23,22 @@ import type { PluginRegistry } from './plugins/registry.js';
 import {
   applyEvent,
   emptyWorld,
+  pendingApprovals,
   toAgentSnapshot,
   toPlanSnapshot,
   type AgentRecord,
   type WorldState,
 } from './projection.js';
-import { buildGuardPolicy } from './publish/guard.js';
+import { buildGuardPolicy, buildReadOnlyGuardPolicy } from './publish/guard.js';
 import { findStaleAgents } from './publish/overlap.js';
 import { runDoctor } from './doctor/index.js';
+import {
+  PLAN_SCHEMA,
+  parsePlan,
+  toTaskSpecs,
+  type ProposedPlan,
+} from './orchestrator/plan-schema.js';
+import { orchestratorPrompt } from './orchestrator/prompt.js';
 
 export class EngineError extends Error {
   readonly code: string;
@@ -67,9 +76,11 @@ export class Engine {
   readonly #newId: () => string;
 
   #world: WorldState = emptyWorld();
+  #stopped = false;
   #vcs: { id: string; provider: WorkspaceProvider } | undefined;
   readonly #sessions = new Map<string, AgentSession>();
   readonly #workspaces = new Map<string, Workspace>();
+  readonly #pendingApprovals = new Map<string, (approved: boolean) => void>();
 
   constructor(opts: EngineOptions) {
     this.#opts = opts;
@@ -110,10 +121,14 @@ export class Engine {
       if (!revivable.includes(agent.state)) continue;
 
       const adapter = this.#registry.provider(agent.spec.provider);
+      // An orchestrator works in the project directory, so it needs no lease to
+      // come back — only a resumable session.
+      const cwd =
+        agent.kind === 'orchestrator' ? this.#opts.projectDir : agent.workspaceRoot;
       const canResume =
         adapter?.capabilities.resume === true &&
         agent.providerSessionId !== undefined &&
-        agent.workspaceRoot !== undefined;
+        cwd !== undefined;
 
       if (!canResume) {
         this.#transition(agent.agentId, 'ORPHANED', 'daemon restarted; provider cannot resume');
@@ -124,9 +139,13 @@ export class Engine {
         const session = await adapter!.start({
           agentId: agent.agentId,
           task: agent.spec.instruction,
-          cwd: agent.workspaceRoot!,
+          cwd: cwd!,
           ...(agent.spec.model === undefined ? {} : { model: agent.spec.model }),
-          guard: buildGuardPolicy(agent.workspaceRoot!),
+          guard:
+            agent.kind === 'orchestrator'
+              ? buildReadOnlyGuardPolicy(cwd!)
+              : buildGuardPolicy(cwd!),
+          ...(agent.kind === 'orchestrator' ? { outputSchema: PLAN_SCHEMA } : {}),
           resume: { providerSessionId: agent.providerSessionId! },
           ...(agent.spec.validateCommand === undefined
             ? {}
@@ -148,11 +167,21 @@ export class Engine {
   // ---------------------------------------------------------------- emitting
 
   #emit(event: DomainEvent): void {
+    // Agent pumps and rebases are fire-and-forget, so they can still be mid-flight
+    // when the daemon shuts down. Dropping their writes here is correct: the log
+    // is already closed, and the alternative is an unhandled rejection during an
+    // otherwise clean exit. EventLog itself still throws on a write after close,
+    // so a write from anywhere that is *not* winding down stays loud.
+    if (this.#stopped) {
+      this.#logger.debug('dropped event after shutdown', { type: event.type });
+      return;
+    }
     const stored = this.#log.append(event);
     applyEvent(this.#world, stored);
   }
 
   #transition(agentId: string, to: AgentState, reason?: string): void {
+    if (this.#stopped) return;
     const agent = this.#world.agents.get(agentId);
     if (!agent) throw new EngineError('agent.unknown', `no agent ${agentId}`);
     const from = agent.state;
@@ -205,7 +234,7 @@ export class Engine {
     const agentIds: string[] = [];
     for (const task of plan.tasks) {
       const agentId = this.#newId();
-      this.#emit({ type: 'agent.created', agentId, planId, spec: task });
+      this.#emit({ type: 'agent.created', agentId, planId, spec: task, kind: 'worker' });
       agentIds.push(agentId);
     }
     // Start after all agents exist so the UI shows the whole fan-out at once.
@@ -223,6 +252,64 @@ export class Engine {
       ...(reason === undefined ? {} : { reason }),
     });
     return { planId };
+  }
+
+  // ----------------------------------------------------------- orchestrator
+
+  /**
+   * Hand a request to the orchestrator.
+   *
+   * It is an ordinary agent session with three differences: no workspace (it
+   * reads the real checkout, so a copy would be the wrong thing to look at), a
+   * read-only guard, and an output schema. Everything else — the question round
+   * trip, the tab, the event log — is the same machinery the workers use, which
+   * is why this adds no new surface for the user to learn.
+   *
+   * It produces a proposal and stops. Turning that into agents is
+   * `plan.approve`, which only a person can call.
+   */
+  async askOrchestrator(
+    request: string,
+    origin: Origin,
+    model?: string,
+  ): Promise<{ agentId: string }> {
+    const providerId =
+      this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? 'claude';
+    const adapter = this.#registry.provider(providerId);
+    if (!adapter) {
+      throw new EngineError(
+        'provider.missing',
+        `no provider plugin with id "${providerId}"`,
+        'Run `pied plugin list` to see what is loaded.',
+      );
+    }
+    if (!adapter.capabilities.structuredOutput) {
+      throw new EngineError(
+        'provider.noStructuredOutput',
+        `provider "${providerId}" cannot return structured output, so it cannot host the orchestrator`,
+        'Set "defaultProvider" in pied.config.json to one that can, or dispatch tasks directly with `pied dispatch`.',
+      );
+    }
+
+    const agentId = this.#newId();
+    const spec: TaskSpec = {
+      taskId: `ask-${agentId.slice(0, 8)}`,
+      title: request.length > 60 ? `${request.slice(0, 57)}...` : request,
+      instruction: request,
+      provider: providerId,
+      ...(model === undefined ? {} : { model }),
+    };
+
+    this.#emit({
+      type: 'agent.created',
+      agentId,
+      planId: `ask-${agentId}`,
+      spec,
+      kind: 'orchestrator',
+    });
+    this.#logger.info('orchestrator asked', { agentId, origin });
+    void this.#startAgent(agentId);
+    return { agentId };
   }
 
   /** Single-task shortcut: proposes and approves in one step. */
@@ -251,34 +338,11 @@ export class Engine {
           `Run \`pied plugin list\` to see what is loaded.`,
         );
       }
-      if (!this.#vcs) {
-        throw new EngineError(
-          'vcs.missing',
-          `no vcs plugin claimed ${this.#opts.projectDir}`,
-          'Is this a git repository? Run `pied doctor --json`.',
-        );
-      }
+      const session =
+        agent.kind === 'orchestrator'
+          ? await this.#startOrchestratorSession(adapter, agent.spec)
+          : await this.#startWorkerSession(adapter, agentId, agent.spec);
 
-      const ws = await this.#vcs.provider.acquire(agent.spec.taskId);
-      this.#workspaces.set(agentId, ws);
-      this.#emit({
-        type: 'workspace.acquired',
-        agentId,
-        workspaceId: ws.id,
-        root: ws.root,
-        handle: ws.handle,
-      });
-
-      const session = await adapter.start({
-        agentId,
-        task: agent.spec.instruction,
-        cwd: ws.root,
-        ...(agent.spec.model === undefined ? {} : { model: agent.spec.model }),
-        guard: buildGuardPolicy(ws.root),
-        ...(agent.spec.validateCommand === undefined
-          ? {}
-          : { validateCommand: agent.spec.validateCommand }),
-      });
       this.#sessions.set(agentId, session);
       this.#transition(agentId, 'RUNNING');
       void this.#pump(agentId, session);
@@ -291,6 +355,93 @@ export class Engine {
         // already terminal
       }
     }
+  }
+
+  async #startWorkerSession(
+    adapter: AgentAdapter,
+    agentId: string,
+    spec: TaskSpec,
+  ): Promise<AgentSession> {
+    if (!this.#vcs) {
+      throw new EngineError(
+        'vcs.missing',
+        `no vcs plugin claimed ${this.#opts.projectDir}`,
+        'Is this a git repository? Run `pied doctor --json`.',
+      );
+    }
+    const ws = await this.#vcs.provider.acquire(spec.taskId);
+    this.#workspaces.set(agentId, ws);
+    this.#emit({
+      type: 'workspace.acquired',
+      agentId,
+      workspaceId: ws.id,
+      root: ws.root,
+      handle: ws.handle,
+    });
+
+    return adapter.start({
+      agentId,
+      task: spec.instruction,
+      cwd: ws.root,
+      ...(spec.model === undefined ? {} : { model: spec.model }),
+      guard: buildGuardPolicy(ws.root),
+      ...(spec.validateCommand === undefined ? {} : { validateCommand: spec.validateCommand }),
+    });
+  }
+
+  async #startOrchestratorSession(adapter: AgentAdapter, spec: TaskSpec): Promise<AgentSession> {
+    let available: number | null = null;
+    if (this.#vcs) {
+      try {
+        available = (await this.#vcs.provider.capacity()).available;
+      } catch {
+        available = null;
+      }
+    }
+
+    const workerProvider =
+      this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? spec.provider;
+
+    // Extension capability reaches the model here and nowhere else. The model
+    // picks a tool from its `description` alone, so a contributed tool with a
+    // vague one is a tool that never gets called.
+    const contributed = this.#registry.orchestratorTools();
+    const mcpServers = Object.fromEntries(
+      this.#registry.mcpServers('orchestrator').map((m) => [m.name, m.config]),
+    );
+    if (!adapter.capabilities.customTools && (contributed.length > 0 || Object.keys(mcpServers).length > 0)) {
+      this.#logger.warn('provider cannot host contributed tools; the orchestrator runs without them', {
+        provider: spec.provider,
+        tools: contributed.map((t) => t.tool.name),
+      });
+    }
+
+    const tools = adapter.capabilities.customTools
+      ? contributed.map((c) => ({ definition: c.tool, run: c.run }))
+      : [];
+
+    return adapter.start({
+      agentId: spec.taskId,
+      task: orchestratorPrompt({
+        request: spec.instruction,
+        projectDir: this.#opts.projectDir,
+        workspacesAvailable: available,
+        workerProvider,
+        ...(this.#opts.config.defaultModel === undefined
+          ? {}
+          : { workerModel: this.#opts.config.defaultModel }),
+      }),
+      // The real checkout, not a worktree: planning against a copy would mean
+      // reading a snapshot of the project rather than the project.
+      cwd: this.#opts.projectDir,
+      ...(spec.model === undefined ? {} : { model: spec.model }),
+      guard: buildReadOnlyGuardPolicy(this.#opts.projectDir),
+      outputSchema: PLAN_SCHEMA,
+      ...(tools.length === 0 ? {} : { tools }),
+      ...(Object.keys(mcpServers).length === 0 || !adapter.capabilities.customTools
+        ? {}
+        : { mcpServers }),
+    });
   }
 
   async #pump(agentId: string, session: AgentSession): Promise<void> {
@@ -346,7 +497,7 @@ export class Engine {
             this.#safeTransition(agentId, 'FAILED', ev.message);
             break;
           case 'done':
-            await this.#onTurnComplete(agentId);
+            await this.#onTurnComplete(agentId, ev.structuredOutput);
             break;
         }
       }
@@ -370,20 +521,65 @@ export class Engine {
     }
   }
 
-  async #onTurnComplete(agentId: string): Promise<void> {
+  async #onTurnComplete(agentId: string, structuredOutput?: unknown): Promise<void> {
     const agent = this.#world.agents.get(agentId);
+    if (!agent) return;
+
+    if (agent.kind === 'orchestrator') {
+      await this.#onOrchestratorComplete(agentId, structuredOutput);
+      return;
+    }
+
     const ws = this.#workspaces.get(agentId);
-    if (!agent || !ws || !this.#vcs) return;
+    if (!ws || !this.#vcs) return;
 
     this.#safeTransition(agentId, 'READY_FOR_REVIEW');
 
     const changed = await this.#vcs.provider.changedFiles(ws);
     if (changed.length === 0) {
+      // Nothing to publish. Leaving it in READY_FOR_REVIEW would read as
+      // "waiting on you" when there is nothing to wait for.
       this.#logger.info('agent finished with no changes', { agentId });
+      this.#safeTransition(agentId, 'COMPLETED', 'finished with no file changes');
       return;
     }
     this.#emit({ type: 'publish.requested', agentId, changedFiles: [...changed] });
     this.#safeTransition(agentId, 'AWAITING_APPROVAL');
+  }
+
+  async #onOrchestratorComplete(agentId: string, structuredOutput: unknown): Promise<void> {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent) return;
+
+    let plan: ProposedPlan;
+    try {
+      plan = parsePlan(structuredOutput);
+    } catch (err) {
+      // A malformed plan fails loudly. Dropping a task silently would leave the
+      // user believing five agents were proposed when four were.
+      const message = err instanceof Error ? err.message : String(err);
+      this.#emit({ type: 'agent.error', agentId, message });
+      this.#safeTransition(agentId, 'FAILED', message);
+      return;
+    }
+
+    const providerId =
+      this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? agent.spec.provider;
+    const stamp = Date.now().toString(36);
+    const tasks = toTaskSpecs(
+      plan,
+      providerId,
+      this.#opts.config.defaultModel,
+      (i) => `t-${stamp}-${i + 1}`,
+    );
+
+    this.proposePlan(tasks, 'orchestrator', plan.note);
+    this.#safeTransition(agentId, 'COMPLETED', `proposed ${tasks.length} task(s)`);
+    const session = this.#sessions.get(agentId);
+    if (session) {
+      await session.close().catch(() => undefined);
+      this.#sessions.delete(agentId);
+    }
   }
 
   async answer(agentId: string, requestId: string, text: string, origin: Origin): Promise<void> {
@@ -597,6 +793,14 @@ export class Engine {
     return {
       agents: [...this.#world.agents.values()].map(toAgentSnapshot),
       plans: [...this.#world.plans.values()].map(toPlanSnapshot),
+      approvals: pendingApprovals(this.#world).map((a) => ({
+        approvalId: a.approvalId,
+        pluginId: a.pluginId,
+        title: a.title,
+        detail: a.detail,
+        ...(a.outboundTo === undefined ? {} : { outboundTo: a.outboundTo }),
+        requestedAt: a.requestedAt,
+      })),
       capacity,
     };
   }
@@ -633,16 +837,46 @@ export class Engine {
   /**
    * Extension-initiated outbound approval.
    *
-   * Phase 1 ships no generic approval surface, so this denies. Denying is the
-   * safe default — an unimplemented approval path must not become an implicit
-   * "yes" for something that leaves the machine.
+   * The same rule as publishing, applied to anything an extension wants to send
+   * off the machine: it parks here until a person decides. The decision is
+   * recorded, so "who opened that merge request" has an answer.
+   *
+   * A shutdown while one is pending resolves it as denied — an approval that
+   * nobody answered is not a yes.
    */
-  async requestUserApproval(request: ApprovalRequest): Promise<boolean> {
-    this.#logger.warn('extension approval request denied (no approval surface yet)', {
+  async requestUserApproval(request: ApprovalRequest, pluginId = 'unknown'): Promise<boolean> {
+    if (this.#stopped) return false;
+    const approvalId = this.#newId();
+    this.#emit({
+      type: 'approval.requested',
+      approvalId,
+      pluginId,
       title: request.title,
-      outboundTo: request.outboundTo ?? 'unknown',
+      detail: request.detail,
+      ...(request.outboundTo === undefined ? {} : { outboundTo: request.outboundTo }),
     });
-    return false;
+    this.#logger.info('waiting on approval', { approvalId, pluginId, title: request.title });
+    return new Promise<boolean>((resolve) => {
+      this.#pendingApprovals.set(approvalId, resolve);
+    });
+  }
+
+  resolveApproval(approvalId: string, decision: 'approve' | 'deny', origin: Origin): void {
+    const record = this.#world.approvals.get(approvalId);
+    if (!record) throw new EngineError('approval.unknown', `no approval ${approvalId}`);
+    if (record.resolved) {
+      throw new EngineError(
+        'approval.settled',
+        `approval ${approvalId} was already ${record.resolved.approved ? 'approved' : 'denied'}`,
+      );
+    }
+    const approved = decision === 'approve';
+    this.#emit({ type: 'approval.resolved', approvalId, origin, approved });
+    const resolve = this.#pendingApprovals.get(approvalId);
+    this.#pendingApprovals.delete(approvalId);
+    // A resolver can be missing after a daemon restart: the event is recorded
+    // either way, but the extension that was waiting is gone.
+    resolve?.(approved);
   }
 
   get world(): WorldState {
@@ -654,6 +888,12 @@ export class Engine {
   }
 
   async shutdown(): Promise<void> {
+    // Set this first: closing a session ends its event stream, and the pump
+    // draining that stream may still try to record a final transition.
+    this.#stopped = true;
+    // An approval nobody answered is not a yes.
+    for (const [, resolve] of this.#pendingApprovals) resolve(false);
+    this.#pendingApprovals.clear();
     for (const [, session] of this.#sessions) await session.close().catch(() => undefined);
     this.#sessions.clear();
     await this.#registry.dispose();

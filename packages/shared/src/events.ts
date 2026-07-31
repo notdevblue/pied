@@ -3,6 +3,13 @@ import type { AgentState } from './state.js';
 /** Where a command or event originated. Drives the MCP restriction policy. */
 export type Origin = 'web' | 'cli' | 'mcp' | 'orchestrator' | 'system';
 
+/**
+ * A worker edits code in its own workspace. The orchestrator has no workspace,
+ * reads the project read-only, and produces a plan for a human to approve.
+ * Both are ordinary agent sessions — the kind only changes what finishing means.
+ */
+export type AgentKind = 'worker' | 'orchestrator';
+
 export interface TaskSpec {
   readonly taskId: string;
   readonly title: string;
@@ -40,6 +47,8 @@ export type DomainEvent =
       readonly agentId: string;
       readonly planId: string;
       readonly spec: TaskSpec;
+      /** Defaults to 'worker' when absent, so old logs replay unchanged. */
+      readonly kind?: AgentKind;
     }
   | {
       readonly type: 'agent.state';
@@ -128,6 +137,25 @@ export type DomainEvent =
       readonly ok: boolean;
       readonly ref?: string;
       readonly detail: string;
+    }
+  /**
+   * An extension wants to do something irreversible and outward-facing —
+   * open a merge request, post to a channel. Same rule as publishing: it waits
+   * for a person. Recorded so the decision is attributable after the fact.
+   */
+  | {
+      readonly type: 'approval.requested';
+      readonly approvalId: string;
+      readonly pluginId: string;
+      readonly title: string;
+      readonly detail: string;
+      readonly outboundTo?: string;
+    }
+  | {
+      readonly type: 'approval.resolved';
+      readonly approvalId: string;
+      readonly origin: Origin;
+      readonly approved: boolean;
     }
   | {
       readonly type: 'plugin.loaded';

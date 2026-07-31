@@ -1,4 +1,5 @@
 import type {
+  AgentKind,
   AgentSnapshot,
   AgentState,
   DomainEvent,
@@ -20,6 +21,7 @@ export interface AgentRecord {
   agentId: string;
   planId: string;
   spec: TaskSpec;
+  kind: AgentKind;
   state: AgentState;
   workspaceId?: string;
   workspaceRoot?: string;
@@ -46,16 +48,33 @@ export interface PlanRecord {
   note?: string;
 }
 
+export interface ApprovalRecord {
+  approvalId: string;
+  pluginId: string;
+  title: string;
+  detail: string;
+  outboundTo?: string;
+  requestedAt: string;
+  resolved?: { approved: boolean };
+}
+
 export interface WorldState {
   readonly agents: Map<string, AgentRecord>;
   readonly plans: Map<string, PlanRecord>;
+  readonly approvals: Map<string, ApprovalRecord>;
   /** Plugin id -> load outcome. */
   readonly plugins: Map<string, { kind: string; displayName: string; status: 'loaded' | 'failed'; reason?: string }>;
   lastSeq: number;
 }
 
 export function emptyWorld(): WorldState {
-  return { agents: new Map(), plans: new Map(), plugins: new Map(), lastSeq: 0 };
+  return {
+    agents: new Map(),
+    plans: new Map(),
+    approvals: new Map(),
+    plugins: new Map(),
+    lastSeq: 0,
+  };
 }
 
 export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
@@ -90,6 +109,8 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
         agentId: e.agentId,
         planId: e.planId,
         spec: e.spec,
+        // Absent in logs written before orchestrator support existed.
+        kind: e.kind ?? 'worker',
         state: 'PLAN_PROPOSED',
         workspaceReleased: false,
         changedFiles: [],
@@ -169,6 +190,23 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       break;
     }
 
+    case 'approval.requested':
+      world.approvals.set(e.approvalId, {
+        approvalId: e.approvalId,
+        pluginId: e.pluginId,
+        title: e.title,
+        detail: e.detail,
+        ...(e.outboundTo === undefined ? {} : { outboundTo: e.outboundTo }),
+        requestedAt: stored.at,
+      });
+      break;
+
+    case 'approval.resolved': {
+      const a = world.approvals.get(e.approvalId);
+      if (a) a.resolved = { approved: e.approved };
+      break;
+    }
+
     case 'plugin.loaded':
       world.plugins.set(e.pluginId, {
         kind: e.kind,
@@ -211,6 +249,7 @@ export function toAgentSnapshot(a: AgentRecord): AgentSnapshot {
     agentId: a.agentId,
     planId: a.planId,
     spec: a.spec,
+    kind: a.kind,
     state: a.state,
     ...(a.workspaceRoot === undefined ? {} : { workspaceRoot: a.workspaceRoot }),
     ...(a.providerSessionId === undefined ? {} : { providerSessionId: a.providerSessionId }),
@@ -232,6 +271,10 @@ export function toPlanSnapshot(p: PlanRecord): PlanSnapshot {
     status: p.status,
     ...(p.note === undefined ? {} : { note: p.note }),
   };
+}
+
+export function pendingApprovals(world: WorldState): ApprovalRecord[] {
+  return [...world.approvals.values()].filter((a) => a.resolved === undefined);
 }
 
 /** Workspaces still leased — the set that must survive a daemon restart. */

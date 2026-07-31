@@ -1,7 +1,14 @@
 export type { AgentState } from './state.js';
 export { AGENT_STATES, ALLOWED_TRANSITIONS, TERMINAL_STATES, canTransition } from './state.js';
 
-export type { DomainEvent, DomainEventType, Origin, StoredEvent, TaskSpec } from './events.js';
+export type {
+  AgentKind,
+  DomainEvent,
+  DomainEventType,
+  Origin,
+  StoredEvent,
+  TaskSpec,
+} from './events.js';
 
 export type {
   AgentSnapshot,
@@ -10,6 +17,7 @@ export type {
   CommandResults,
   CommandType,
   OriginGateConfig,
+  PendingApproval,
   PlanSnapshot,
   StatusSnapshot,
 } from './commands.js';

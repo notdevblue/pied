@@ -6,6 +6,7 @@
     { "path": "packages/core" },
     { "path": "packages/cli" },
     { "path": "packages/plugins/provider-claude" },
-    { "path": "packages/plugins/vcs-git" }
+    { "path": "packages/plugins/vcs-git" },
+    { "path": "packages/plugins/ext-gitlab" }
   ]
 }

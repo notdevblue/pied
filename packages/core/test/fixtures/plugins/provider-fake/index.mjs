@@ -15,7 +15,10 @@ import { dirname, join } from 'node:path';
  *   {kind:'ask', question, options?}   -> blocks until respond()
  *   {kind:'write', path, content}      -> writes a file inside the workspace
  *   {kind:'bash', command}             -> evaluated against the guard policy
- *   {kind:'done'}
+ *   {kind:'done', structuredOutput?}   -> structuredOutput drives orchestrator tests
+ *
+ * PIED_FAKE_SCRIPT_ORCHESTRATOR overrides the script for a read-only session, so
+ * one test run can drive the orchestrator and its workers differently.
  */
 
 class Queue {
@@ -55,8 +58,10 @@ class Queue {
   }
 }
 
-function loadScript() {
-  const raw = process.env['PIED_FAKE_SCRIPT'];
+function loadScript(readOnly) {
+  const raw = readOnly
+    ? (process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] ?? process.env['PIED_FAKE_SCRIPT'])
+    : process.env['PIED_FAKE_SCRIPT'];
   if (!raw) return [{ kind: 'session', providerSessionId: 'fake-session' }, { kind: 'done' }];
   return JSON.parse(raw);
 }
@@ -73,7 +78,14 @@ class FakeSession {
 
   async #run() {
     try {
-      for (const step of loadScript()) {
+      // Report what the engine handed us so a test can assert that contributed
+      // tools and MCP servers actually reach a session, rather than only being
+      // collected by the registry.
+      this.events.push({
+        kind: 'text',
+        text: `spec.tools=${(this.spec.tools ?? []).map((t) => t.definition.name).join(',')} spec.mcpServers=${Object.keys(this.spec.mcpServers ?? {}).join(',')}`,
+      });
+      for (const step of loadScript(this.spec.guard.readOnly === true)) {
         switch (step.kind) {
           case 'session':
             this.events.push({ kind: 'session', providerSessionId: step.providerSessionId });
@@ -127,7 +139,12 @@ class FakeSession {
             break;
           }
           case 'done':
-            this.events.push({ kind: 'done' });
+            this.events.push({
+              kind: 'done',
+              ...(step.structuredOutput === undefined
+                ? {}
+                : { structuredOutput: step.structuredOutput }),
+            });
             break;
           default:
             break;
@@ -169,6 +186,8 @@ export default {
         resume: false,
         interrupt: true,
         steer: true,
+        structuredOutput: true,
+        customTools: true,
         guard: 'native',
       },
       async probe() {

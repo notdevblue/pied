@@ -1,11 +1,12 @@
 import type { DoctorReport } from '@pied/plugin-api';
-import type { DomainEvent, Origin, StoredEvent, TaskSpec } from './events.js';
+import type { AgentKind, DomainEvent, Origin, StoredEvent, TaskSpec } from './events.js';
 import type { AgentState } from './state.js';
 
 export interface AgentSnapshot {
   readonly agentId: string;
   readonly planId: string;
   readonly spec: TaskSpec;
+  readonly kind: AgentKind;
   readonly state: AgentState;
   readonly workspaceRoot?: string;
   readonly providerSessionId?: string;
@@ -27,9 +28,20 @@ export interface PlanSnapshot {
   readonly note?: string;
 }
 
+export interface PendingApproval {
+  readonly approvalId: string;
+  readonly pluginId: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly outboundTo?: string;
+  readonly requestedAt: string;
+}
+
 export interface StatusSnapshot {
   readonly agents: readonly AgentSnapshot[];
   readonly plans: readonly PlanSnapshot[];
+  /** Extension actions waiting on a person before anything leaves the machine. */
+  readonly approvals: readonly PendingApproval[];
   /** null when no vcs plugin is active; nulls inside mean "unbounded". */
   readonly capacity: {
     readonly available: number | null;
@@ -38,6 +50,13 @@ export interface StatusSnapshot {
 }
 
 export type Command =
+  /**
+   * Hand a request to the orchestrator. It reads the project read-only and
+   * produces a plan proposal — it never dispatches. Approving the proposal is a
+   * separate, human-gated command, which is why this one is safe to expose to
+   * MCP.
+   */
+  | { readonly type: 'orchestrator.ask'; readonly request: string; readonly model?: string }
   | { readonly type: 'plan.propose'; readonly tasks: readonly TaskSpec[]; readonly note?: string }
   | { readonly type: 'plan.approve'; readonly planId: string }
   | { readonly type: 'plan.reject'; readonly planId: string; readonly reason?: string }
@@ -54,6 +73,11 @@ export type Command =
   | { readonly type: 'agent.discard'; readonly agentId: string }
   | { readonly type: 'publish.request'; readonly agentId: string }
   | { readonly type: 'publish.approve'; readonly agentId: string }
+  | {
+      readonly type: 'approval.resolve';
+      readonly approvalId: string;
+      readonly decision: 'approve' | 'deny';
+    }
   | { readonly type: 'query.status' }
   | { readonly type: 'query.diff'; readonly agentId: string; readonly file?: string }
   | { readonly type: 'query.events'; readonly sinceSeq?: number }
@@ -63,6 +87,7 @@ export type Command =
 export type CommandType = Command['type'];
 
 export interface CommandResults {
+  'orchestrator.ask': { readonly agentId: string };
   'plan.propose': { readonly planId: string };
   'plan.approve': { readonly agentIds: readonly string[] };
   'plan.reject': { readonly planId: string };
@@ -73,6 +98,7 @@ export interface CommandResults {
   'agent.discard': { readonly ok: true };
   'publish.request': { readonly ok: true };
   'publish.approve': { readonly ok: boolean; readonly ref?: string; readonly detail: string };
+  'approval.resolve': { readonly ok: true };
   'query.status': StatusSnapshot;
   'query.diff': { readonly diff: string };
   'query.events': { readonly events: readonly StoredEvent<DomainEvent>[] };
@@ -119,6 +145,9 @@ const ALL: readonly Origin[] = ['web', 'cli', 'mcp', 'orchestrator', 'system'];
  * questions, which is what keeps an AI-driven session moving.
  */
 export const COMMAND_POLICY: Readonly<Record<CommandType, CommandPolicy>> = {
+  // Safe for MCP: the orchestrator can only produce a proposal, and the
+  // proposal still has to clear plan.approve, which MCP cannot reach.
+  'orchestrator.ask': { origins: ['web', 'cli', 'mcp'], humanGate: false },
   'plan.propose': { origins: ['web', 'cli', 'mcp', 'orchestrator'], humanGate: false },
   'plan.approve': { origins: ['web', 'cli'], humanGate: true },
   'plan.reject': { origins: ['web', 'cli'], humanGate: true },
@@ -134,6 +163,9 @@ export const COMMAND_POLICY: Readonly<Record<CommandType, CommandPolicy>> = {
   'agent.discard': { origins: ['web', 'cli'], humanGate: true },
   'publish.request': { origins: ['web', 'cli', 'orchestrator', 'system'], humanGate: false },
   'publish.approve': { origins: ['web', 'cli'], humanGate: true },
+  // Same reasoning as publish: an extension's outbound action is irreversible,
+  // so an AI must not be the one to green-light it.
+  'approval.resolve': { origins: ['web', 'cli'], humanGate: true },
   'query.status': { origins: ALL, humanGate: false },
   'query.diff': { origins: ALL, humanGate: false },
   'query.events': { origins: ALL, humanGate: false },

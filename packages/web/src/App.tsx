@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AgentTab, DiffView, TabBar } from './components.js';
+import { AgentTab, AskBox, DiffView, TabBar } from './components.js';
 import { eventsForAgent, useDaemon } from './daemon.js';
 
 export default function App() {
@@ -56,6 +56,61 @@ export default function App() {
 
       {error && <div className="banner error">{error}</div>}
       {actionError && <div className="banner error">{actionError}</div>}
+
+      <AskBox
+        busy={snapshot.agents.some((a) => a.kind === 'orchestrator' && a.state === 'RUNNING')}
+        onAsk={(request) => run(() => execute({ type: 'orchestrator.ask', request }))}
+      />
+
+
+      {snapshot.approvals.length > 0 && (
+        <div className="banner outbound">
+          {snapshot.approvals.map((a) => (
+            <div key={a.approvalId} className="proposal">
+              <div>
+                <strong>{a.title}</strong>
+                <span className="muted"> · {a.pluginId}</span>
+                <p className="muted">{a.detail}</p>
+                {a.outboundTo && (
+                  <p className="muted">
+                    This sends to <code>{a.outboundTo}</code>. Nothing has been sent yet.
+                  </p>
+                )}
+              </div>
+              <div className="row">
+                <button
+                  className="primary"
+                  onClick={() =>
+                    run(() =>
+                      execute({
+                        type: 'approval.resolve',
+                        approvalId: a.approvalId,
+                        decision: 'approve',
+                      }),
+                    )
+                  }
+                >
+                  allow
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() =>
+                    run(() =>
+                      execute({
+                        type: 'approval.resolve',
+                        approvalId: a.approvalId,
+                        decision: 'deny',
+                      }),
+                    )
+                  }
+                >
+                  deny
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {proposals.length > 0 && (
         <div className="banner">
@@ -123,10 +178,11 @@ export default function App() {
         />
       ) : (
         <section className="empty">
-          <p>No agents yet.</p>
+          <p>No agents yet. Ask for something above, or dispatch one directly:</p>
           <pre>pied dispatch --task "fix the login redirect"</pre>
           <p className="muted">
-            Dispatch from the CLI or through an MCP client. This tab stays in sync either way.
+            The CLI and this page drive the same daemon — start work in either and it shows up in
+            both.
           </p>
         </section>
       )}

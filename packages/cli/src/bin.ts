@@ -34,7 +34,8 @@ running
   pied status [--json]            agents, plans, pending questions
 
 work
-  pied dispatch --task "..."      start one agent
+  pied ask "<request>"            let the orchestrator split it into a plan you approve
+  pied dispatch --task "..."      start one agent directly, skipping the plan
         [--title T] [--provider P] [--model M] [--validate CMD]
   pied propose --file plan.json   propose a multi-task plan for approval
   pied approve-plan <planId>      approve a proposal and dispatch its agents
@@ -44,6 +45,7 @@ work
   pied diff   <agentId> [file]
   pied approve <agentId>          approve the publish (push/submit)
   pied discard <agentId>
+  pied confirm|reject <approvalId>  decide an extension's outbound action
 
 exit codes
   0 ok   1 error   2 usage   3 doctor found failures
@@ -177,6 +179,27 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
 
+      case 'ask': {
+        const request = positionals.slice(1).join(' ').trim() || String(values['task'] ?? '');
+        if (request.length === 0) {
+          throw new CliError(
+            { code: 'usage', message: 'usage: pied ask "<what you want done>"' },
+            2,
+          );
+        }
+        const result = await client.execute({
+          type: 'orchestrator.ask',
+          request,
+          ...(values['model'] === undefined ? {} : { model: String(values['model']) }),
+        });
+        if (asJson) emitJson(result);
+        else {
+          emitLine(`orchestrator ${result.agentId} is planning`);
+          emitLine('watch it with: pied status   (it may ask you something first)');
+        }
+        return 0;
+      }
+
       case 'dispatch': {
         const instruction = values['task'];
         if (typeof instruction !== 'string' || instruction.length === 0) {
@@ -266,6 +289,19 @@ async function main(argv: string[]): Promise<number> {
         if (asJson) emitJson(result);
         else emitLine(result.ok ? `published: ${result.detail}` : `publish failed: ${result.detail}`);
         return result.ok ? 0 : 1;
+      }
+
+      case 'confirm':
+      case 'reject': {
+        const approvalId = requireArg(positionals[1], 'approvalId');
+        await client.execute({
+          type: 'approval.resolve',
+          approvalId,
+          decision: cmd === 'confirm' ? 'approve' : 'deny',
+        });
+        if (asJson) emitJson({ ok: true });
+        else emitLine(cmd === 'confirm' ? 'approved' : 'denied');
+        return 0;
       }
 
       case 'discard': {

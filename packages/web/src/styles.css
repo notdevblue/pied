@@ -37,9 +37,18 @@ body {
   background: var(--panel); border: 1px solid var(--line);
 }
 .banner.error { border-color: var(--danger); color: var(--danger); }
+.banner.outbound { border-color: var(--warn); }
+.banner code { font-family: var(--mono); color: var(--fg); }
 .proposal { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 
+.ask { display: flex; gap: 8px; margin: 14px 0 4px; }
+.ask input { padding: 10px 12px; }
+
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; padding: 12px 0; }
+.kind {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px;
+}
 .tab {
   display: flex; align-items: center; gap: 8px;
   background: var(--panel); color: var(--fg);
@@ -56,7 +65,8 @@ body {
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.state-RUNNING, .dot.state-REVALIDATING { background: var(--accent); }
 .dot.state-BLOCKED_ON_USER, .dot.state-AWAITING_APPROVAL { background: var(--warn); }
-.dot.state-PUBLISHED { background: var(--ok); }
+.dot.state-PUBLISHED, .dot.state-COMPLETED { background: var(--ok); }
+.dot.state-NEEDS_REBASE { background: var(--warn); }
 .dot.state-FAILED, .dot.state-ORPHANED { background: var(--danger); }
 
 .agent { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
@@ -64,6 +74,7 @@ body {
 .agent h2 { margin: 0; font-size: 16px; }
 .agent-head p { margin: 4px 0 0; font-size: 12px; }
 
+.notice.ok { background: rgba(127,216,143,0.1); border-color: var(--ok); }
 .notice {
   margin: 12px 0; padding: 12px; border-radius: 8px;
   background: rgba(224, 175, 104, 0.1); border: 1px solid var(--warn);

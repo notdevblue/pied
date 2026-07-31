@@ -14,9 +14,9 @@
     "packages/plugins/*"
   ],
   "scripts": {
-    "build": "tsc --build",
+    "build": "tsc --build && npm run build -w @pied/web",
     "clean": "tsc --build --clean",
-    "typecheck": "tsc --build --force",
+    "typecheck": "tsc --build --force && npm run typecheck -w @pied/web",
     "test": "vitest run",
     "test:watch": "vitest",
     "pied": "node packages/cli/dist/bin.js"

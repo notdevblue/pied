@@ -1,0 +1,32 @@
+{
+  "id": "gitlab",
+  "kind": "extension",
+  "apiVersion": 1,
+  "displayName": "GitLab (glab)",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "createMergeRequest": {
+        "type": "boolean",
+        "default": true,
+        "description": "After a publish, offer to open a merge request. Always asks first."
+      },
+      "targetBranch": {
+        "type": "string",
+        "description": "MR target. Defaults to the repository's default branch."
+      },
+      "draft": {
+        "type": "boolean",
+        "default": true,
+        "description": "Open merge requests as drafts."
+      },
+      "remote": {
+        "type": "string",
+        "default": "origin",
+        "description": "Remote whose URL decides whether this is a GitLab project, and which host."
+      }
+    }
+  }
+}

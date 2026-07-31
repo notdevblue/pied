@@ -38,6 +38,15 @@ export {
 export { findStaleAgents, intersects, type StaleAgent } from './publish/overlap.js';
 
 export { Engine, EngineError, type EngineOptions } from './engine.js';
+export {
+  PLAN_SCHEMA,
+  PlanParseError,
+  parsePlan,
+  toTaskSpecs,
+  type ProposedPlan,
+  type ProposedTask,
+} from './orchestrator/plan-schema.js';
+export { orchestratorPrompt, type OrchestratorContext } from './orchestrator/prompt.js';
 export { CommandBus, toPiedError } from './bus.js';
 export { runDoctor, type DoctorDeps } from './doctor/index.js';
 export { runStandaloneDoctor } from './doctor/standalone.js';

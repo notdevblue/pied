@@ -96,6 +96,32 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     }
   }
 
+  // Which provider gets used when a task does not name one -----------------
+  if (deps.config.defaultProvider === undefined && providerIds.length > 1) {
+    checks.push({
+      id: 'config.defaultProvider',
+      status: 'warn',
+      detail:
+        `${providerIds.length} providers are loaded (${providerIds.join(', ')}) and none is pinned, ` +
+        `so the orchestrator and bare dispatches use whichever loaded first ("${providerIds[0]}")`,
+      fix: {
+        command: `pied config set defaultProvider ${providerIds[0]}`,
+        automatable: false,
+        reason: 'Only the user knows which provider they want as the default.',
+      },
+    });
+  } else if (
+    deps.config.defaultProvider !== undefined &&
+    !providerIds.includes(deps.config.defaultProvider)
+  ) {
+    checks.push({
+      id: 'config.defaultProvider',
+      status: 'fail',
+      detail: `defaultProvider is "${deps.config.defaultProvider}" but no provider with that id is loaded`,
+      fix: { command: 'pied plugin list --json', automatable: true },
+    });
+  }
+
   // VCS ------------------------------------------------------------------
   checks.push(
     deps.vcsDetected
@@ -144,6 +170,10 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       },
     });
   }
+
+  // Extensions report last: they are optional capability, and a broken one
+  // should read as an addendum rather than burying the core diagnosis.
+  checks.push(...(await deps.registry.doctorChecks()));
 
   const ok = checks.every((c) => c.status !== 'fail');
   return { ok, checks };

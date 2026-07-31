@@ -41,6 +41,24 @@ export function buildGuardPolicy(
     workspaceRoot: resolve(workspaceRoot),
     deniedCommandPatterns: [...DEFAULT_DENY_PATTERNS, ...extraPatterns],
     denyWritesOutsideWorkspace: true,
+    readOnly: false,
+  };
+}
+
+/**
+ * Policy for a session that must not change anything.
+ *
+ * The orchestrator runs directly in the user's checkout — it has no worktree of
+ * its own, because giving it one would mean it reads a copy of the project
+ * rather than the project. That makes read-only enforcement the thing standing
+ * between a planning mistake and an edit in the user's working tree.
+ */
+export function buildReadOnlyGuardPolicy(root: string): GuardPolicy {
+  return {
+    workspaceRoot: resolve(root),
+    deniedCommandPatterns: [...DEFAULT_DENY_PATTERNS],
+    denyWritesOutsideWorkspace: true,
+    readOnly: true,
   };
 }
 

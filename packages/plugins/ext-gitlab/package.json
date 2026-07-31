@@ -1,0 +1,13 @@
+{
+  "name": "@pied/ext-gitlab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc --build"
+  },
+  "dependencies": {
+    "@pied/plugin-api": "0.1.0"
+  }
+}

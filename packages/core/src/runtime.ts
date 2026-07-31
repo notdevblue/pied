@@ -52,9 +52,9 @@ export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
     piedHome: piedHome(),
     projectDir: opts.projectDir,
     configFor: (id) => config.plugins[id] ?? {},
-    requestUserApproval: async (req) => {
+    requestUserApproval: async (req, pluginId) => {
       if (!engineRef) return false;
-      return engineRef.requestUserApproval(req);
+      return engineRef.requestUserApproval(req, pluginId);
     },
     emit: (event) => {
       log.append(event);

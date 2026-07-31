@@ -8,7 +8,7 @@ Requires Node.js 22+ and git.
 
 ```sh
 npm install && npm run build && npm run build -w @pied/web
-node packages/cli/dist/bin.js doctor
+./pied doctor            # pied.cmd on PowerShell/cmd
 ```
 
 ## What it does

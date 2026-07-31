@@ -5,6 +5,7 @@ import type {
   AgentStateEvent,
   ApprovalRequest,
   Disposable,
+  DoctorCheck,
   ExtensionContext,
   ExtensionPlugin,
   Logger,
@@ -29,7 +30,7 @@ export interface RegistryDeps {
   /** Per-plugin config block from pied.config.json. */
   configFor(pluginId: string): Record<string, unknown>;
   /** Routed to the core approval queue — extensions cannot self-approve. */
-  requestUserApproval(request: ApprovalRequest): Promise<boolean>;
+  requestUserApproval(request: ApprovalRequest, pluginId: string): Promise<boolean>;
   emit(event: DomainEvent): void;
 }
 
@@ -72,6 +73,7 @@ export class PluginRegistry {
 
   readonly #mcpServers: McpContribution[] = [];
   readonly #orchestratorTools: ToolContribution[] = [];
+  readonly #doctorChecks: { pluginId: string; run: () => Promise<readonly DoctorCheck[]> }[] = [];
   readonly #stateChangeHooks: { pluginId: string; fn: (e: AgentStateEvent) => void }[] = [];
   readonly #publishedHooks: { pluginId: string; fn: (e: PublishEvent) => void }[] = [];
 
@@ -212,10 +214,47 @@ export class PluginRegistry {
           },
         };
       },
+      registerDoctorCheck(run: () => Promise<readonly DoctorCheck[]>): Disposable {
+        const entry = { pluginId, run };
+        self.#doctorChecks.push(entry);
+        return {
+          dispose() {
+            const i = self.#doctorChecks.indexOf(entry);
+            if (i >= 0) self.#doctorChecks.splice(i, 1);
+          },
+        };
+      },
       requestUserApproval(request: ApprovalRequest): Promise<boolean> {
-        return self.#deps.requestUserApproval(request);
+        // The plugin id is supplied by the registry, not by the caller, so an
+        // extension cannot request an approval in another plugin's name.
+        return self.#deps.requestUserApproval(request, pluginId);
       },
     };
+  }
+
+  /**
+   * Run every extension's health check.
+   *
+   * A throwing check becomes a failed check rather than taking the whole report
+   * down — `pied doctor` has to stay usable precisely when something is broken.
+   */
+  async doctorChecks(): Promise<DoctorCheck[]> {
+    const results = await Promise.allSettled(this.#doctorChecks.map(async (c) => c.run()));
+    const out: DoctorCheck[] = [];
+    results.forEach((r, i) => {
+      const pluginId = this.#doctorChecks[i]?.pluginId ?? 'unknown';
+      if (r.status === 'fulfilled') {
+        out.push(...r.value);
+      } else {
+        out.push({
+          id: `plugin.${pluginId}.doctor`,
+          status: 'fail',
+          detail: `health check threw: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`,
+          fix: { command: 'pied plugin list --json', automatable: true },
+        });
+      }
+    });
+    return out;
   }
 
   provider(id: string): AgentAdapter | undefined {

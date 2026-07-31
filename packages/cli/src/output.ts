@@ -64,6 +64,17 @@ export function renderStatus(s: StatusSnapshot): string {
     );
   }
 
+  if (s.approvals.length > 0) {
+    lines.push('');
+    lines.push('waiting on you before anything leaves this machine:');
+    for (const a of s.approvals) {
+      lines.push(`  ${a.approvalId}  ${a.title}  [${a.pluginId}]`);
+      if (a.outboundTo) lines.push(`    sends to: ${a.outboundTo}`);
+      lines.push(`    ${a.detail}`);
+      lines.push(`    pied confirm ${a.approvalId}  |  pied reject ${a.approvalId}`);
+    }
+  }
+
   const proposed = s.plans.filter((p) => p.status === 'proposed');
   if (proposed.length > 0) {
     lines.push('');
@@ -82,7 +93,8 @@ export function renderStatus(s: StatusSnapshot): string {
   }
   lines.push('agents:');
   for (const a of s.agents) {
-    lines.push(`  ${a.agentId}  ${a.state}  ${a.spec.title}`);
+    const tag = a.kind === 'orchestrator' ? ' [orchestrator]' : '';
+    lines.push(`  ${a.agentId}  ${a.state}${tag}  ${a.spec.title}`);
     for (const p of a.pending) {
       lines.push(`    ${p.kind === 'ask' ? 'question' : 'permission'}: ${p.text}`);
       lines.push(

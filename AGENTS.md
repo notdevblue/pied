@@ -11,8 +11,13 @@ simplified and cannot be.
 npm install
 npm run build            # tsc --build across the workspace
 npm run build -w @pied/web
-node packages/cli/dist/bin.js doctor --json
+./pied doctor --json     # pied.cmd on PowerShell/cmd
 ```
+
+`./pied` is a launcher committed at the repo root — it resolves the build
+relative to itself, so it works from any directory and needs no install step.
+Exit codes pass through, which is what makes `./pied doctor --json; echo $?`
+usable in a script.
 
 `doctor` is the entry point for setting this up without a human. It returns a
 `fix.command` for every problem, so the loop is: run it, apply the fixes it
@@ -24,7 +29,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 68 tests, no network, no real model calls
+npm test                 # 89 tests, no network, no real model calls
 ```
 
 ## The four invariants
@@ -79,15 +84,22 @@ packages/
   deny is visible and explainable; a false allow silently breaks invariant 1.
 - **There are no projection tables in SQLite, only `events`.** A row that can be
   UPDATEd is a row that can disagree with a replay.
-- **`Engine.requestUserApproval` returns false.** There is no generic approval UI
-  yet. An unimplemented approval path must not become an implicit "yes" for
-  something that leaves the machine.
+- **A pending outbound approval resolves to `false` on shutdown.** An approval
+  nobody answered is not a yes, and leaving the promise unsettled would hang the
+  extension instead.
+- **`ext-gitlab` does not decide GitLab-ness from the hostname.** A self-hosted
+  instance can be called anything, so it cross-checks the remote's host against
+  `glab auth status` rather than looking for "gitlab" in the name.
 - **The CLI sets `process.exitCode` instead of calling `process.exit()`.**
   Exiting mid-close trips a libuv assertion on Windows.
 - **The daemon reports `projectDir` on `/health` and the client checks it.** One
   daemon serves one project but the port is global.
 
 ## Writing a plugin
+
+**Read `packages/plugins/README.md` first** — it has the full contracts, a
+worked example of each kind, and the mistakes that cost the most time. The
+summary below is orientation only.
 
 Three kinds, one manifest, one loader. Bundled plugins under
 `packages/plugins/*` use the identical contract, so read one as the reference.
@@ -111,6 +123,16 @@ export default defineProvider({
 });
 ```
 
+Extension contribution points: `registerMcpServer`, `registerOrchestratorTool`,
+`registerDoctorCheck`, `onAgentStateChange`, `onPublished`, and
+`requestUserApproval`. Anything irreversible and outward-facing must go through
+the last one — see `ext-gitlab` for the shape.
+
+**Nothing routes to a contributed tool.** The orchestrator sees its `name`,
+`description`, and `inputSchema` and decides on its own, so the description is
+the routing logic: say *when* to reach for the tool, not only what it does. Only
+the orchestrator receives them — workers stay on code and their workspace.
+
 Rules:
 
 - Import from `@pied/plugin-api` and nothing else in this repo. That boundary is
@@ -130,36 +152,64 @@ Rules:
 ## Command reference
 
 ```
-pied doctor [--json]                 diagnose; works with no daemon running
-pied schema config|events|protocol|plugin
-pied plugin list [--json]
-pied daemon [--port N]               foreground; other commands auto-start it
-pied open                            browser
-pied status [--json]
-pied events [--since N] [--json]     one-shot dump
-pied attach [--since N]              stream (runs until killed)
-pied dispatch --task "..." [--title T] [--provider P] [--model M] [--validate CMD]
-pied propose --file plan.json        multi-task plan, needs approval
-pied approve-plan <planId>
-pied answer <agentId> <requestId> "<text>"
-pied allow|deny <agentId> <requestId>
-pied diff <agentId> [file]
-pied approve <agentId>               approves the publish
-pied discard <agentId>
+./pied ask "<request>"                 orchestrator splits it into a plan you approve
+./pied approve-plan <planId>           approve the plan and dispatch its agents
+./pied doctor [--json]                 diagnose; works with no daemon running
+./pied schema config|events|protocol|plugin
+./pied plugin list [--json]
+./pied daemon [--port N]               foreground; other commands auto-start it
+./pied open                            browser
+./pied status [--json]
+./pied events [--since N] [--json]     one-shot dump
+./pied attach [--since N]              stream (runs until killed)
+./pied dispatch --task "..." [--title T] [--provider P] [--model M] [--validate CMD]
+./pied propose --file plan.json        hand-written multi-task plan
+./pied answer <agentId> <requestId> "<text>"
+./pied allow|deny <agentId> <requestId>
+./pied diff <agentId> [file]
+./pied approve <agentId>               approves the publish
+./pied confirm|reject <approvalId>     decides an extension's outbound action
+./pied discard <agentId>
 ```
 
 Exit codes: `0` ok, `1` error, `2` usage, `3` doctor found failures.
 stdout carries payloads, stderr carries logs — `pied x --json | jq` is safe.
 
+## The orchestrator
+
+It is not a separate mechanism — it is an ordinary agent session with three
+differences, which is why it needed no new UI, no new event types, and no
+provider-specific tool API:
+
+- **No workspace.** It runs in the real checkout, because planning against a
+  worktree would mean reading a copy of the project instead of the project.
+- **Read-only guard** (`GuardPolicy.readOnly`). Since there is no isolation to
+  fall back on, the mutating tools are refused by name — there is no `Bash`
+  invocation clever enough to get around `Bash` not being available.
+- **An output schema** (`orchestrator/plan-schema.ts`). The plan comes back as
+  validated JSON rather than prose, so any provider that can honour a JSON
+  Schema can host it. `capabilities.structuredOutput` gates that.
+
+It proposes and stops. `plan.approve` is what creates agents, and MCP cannot
+call it — an external AI can suggest five agents but not start them.
+
+`parsePlan` throws on a malformed plan instead of skipping the bad task. Telling
+the user five agents are coming when four are is worse than failing.
+
 ## Current scope
 
-Phase 1: one provider (`claude`), one VCS (`git`), one agent at a time, no
-orchestrator LLM, no extensions.
+Phase 2 in progress: orchestrator and the conflict/rebase path are in; the
+Perforce workspace pool is not. One provider (`claude`), one VCS (`git`), no
+extensions, no MCP surface yet.
 
-Verified by execution: `packages/core/test/engine.integration.test.ts` covers the
-engine end to end with a scripted fake provider, and the `claude` adapter has
-been run against a real Claude Code session (question round trip, a blocked
-`git push`, and an approved publish that reached the remote).
+Verified by execution, not just compilation:
+
+- `engine.integration.test.ts` and `orchestrator.test.ts` cover the engine,
+  the orchestrator, and the rebase path with a scripted fake provider.
+- The `claude` adapter has been run against real Claude Code sessions: a
+  question round trip, a blocked `git push`, an approved publish that reached
+  the remote, and a real orchestrator run that read the project, split two bugs
+  by file, and fanned out to two agents that both landed.
 
 `provider-claude` sets `permissionMode: 'acceptEdits'` on purpose. The worktree
 is the isolation boundary and the agent cannot write outside it, so prompting per

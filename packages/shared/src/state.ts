@@ -26,6 +26,13 @@ export type AgentState =
   | 'NEEDS_REBASE'
   | 'REVALIDATING'
   | 'ORPHANED'
+  /**
+   * Finished with nothing to publish. Two things land here: the orchestrator,
+   * which has no workspace at all, and a worker whose turn produced no file
+   * changes. Both used to sit in READY_FOR_REVIEW forever, which read as "still
+   * waiting on you" when there was nothing to wait for.
+   */
+  | 'COMPLETED'
   | 'DISCARDED'
   | 'FAILED';
 
@@ -41,19 +48,46 @@ export const AGENT_STATES: readonly AgentState[] = [
   'NEEDS_REBASE',
   'REVALIDATING',
   'ORPHANED',
+  'COMPLETED',
   'DISCARDED',
   'FAILED',
 ];
 
 /** Terminal states hold no live session and accept no further agent events. */
-export const TERMINAL_STATES: readonly AgentState[] = ['PUBLISHED', 'DISCARDED', 'FAILED'];
+export const TERMINAL_STATES: readonly AgentState[] = [
+  'PUBLISHED',
+  'COMPLETED',
+  'DISCARDED',
+  'FAILED',
+];
 
 export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentState[]>> = {
   PLAN_PROPOSED: ['PROVISIONING', 'DISCARDED'],
   PROVISIONING: ['RUNNING', 'FAILED', 'DISCARDED'],
-  RUNNING: ['BLOCKED_ON_USER', 'READY_FOR_REVIEW', 'ORPHANED', 'FAILED', 'DISCARDED'],
-  BLOCKED_ON_USER: ['RUNNING', 'READY_FOR_REVIEW', 'ORPHANED', 'FAILED', 'DISCARDED'],
-  READY_FOR_REVIEW: ['AWAITING_APPROVAL', 'RUNNING', 'NEEDS_REBASE', 'DISCARDED', 'FAILED'],
+  RUNNING: [
+    'BLOCKED_ON_USER',
+    'READY_FOR_REVIEW',
+    'ORPHANED',
+    'COMPLETED',
+    'FAILED',
+    'DISCARDED',
+  ],
+  BLOCKED_ON_USER: [
+    'RUNNING',
+    'READY_FOR_REVIEW',
+    'ORPHANED',
+    'COMPLETED',
+    'FAILED',
+    'DISCARDED',
+  ],
+  READY_FOR_REVIEW: [
+    'AWAITING_APPROVAL',
+    'RUNNING',
+    'NEEDS_REBASE',
+    'COMPLETED',
+    'DISCARDED',
+    'FAILED',
+  ],
   AWAITING_APPROVAL: ['PUBLISHING', 'READY_FOR_REVIEW', 'NEEDS_REBASE', 'DISCARDED'],
   PUBLISHING: ['PUBLISHED', 'NEEDS_REBASE', 'FAILED'],
   PUBLISHED: [],
@@ -62,6 +96,7 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   // An orphan can be revived by re-attaching a fresh agent, or thrown away.
   // It can never jump straight to publishing — its work has to be re-reviewed.
   ORPHANED: ['RUNNING', 'READY_FOR_REVIEW', 'DISCARDED'],
+  COMPLETED: [],
   DISCARDED: [],
   FAILED: ['DISCARDED'],
 };

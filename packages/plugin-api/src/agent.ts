@@ -1,4 +1,5 @@
 import type { DoctorCheck } from './doctor.js';
+import type { McpServerConfig, ToolDefinition, ToolHandler } from './extension.js';
 
 /**
  * What a provider can do. The core is written against the WEAKEST provider;
@@ -16,6 +17,18 @@ export interface AgentCapabilities {
   readonly interrupt: boolean;
   /** Can accept extra input while a turn is running. */
   readonly steer: boolean;
+  /**
+   * Honours `AgentSpec.outputSchema`. A provider without this cannot host the
+   * orchestrator, because the core would have no reliable way to read a plan
+   * back out of prose.
+   */
+  readonly structuredOutput: boolean;
+  /**
+   * Honours `AgentSpec.tools` and `AgentSpec.mcpServers`. A provider without
+   * this simply never sees extension-contributed capability — the session still
+   * runs, it just has fewer tools.
+   */
+  readonly customTools: boolean;
   /**
    * How the provider enforces the publish guard (layer 2 of 3).
    *  - `native`  : the provider has a real pre-execution hook we configure.
@@ -38,6 +51,15 @@ export interface GuardPolicy {
   readonly deniedCommandPatterns: readonly string[];
   /** Reject file writes resolving outside `workspaceRoot`. */
   readonly denyWritesOutsideWorkspace: boolean;
+  /**
+   * Nothing may be modified at all — no writes, no edits, no shell.
+   *
+   * The orchestrator runs this way. It reads the project to decide how to split
+   * work and has no workspace of its own, so a stray edit would land directly in
+   * the user's checkout. Enforce it by refusing the mutating tools outright
+   * rather than by pattern-matching their arguments.
+   */
+  readonly readOnly: boolean;
 }
 
 export interface AgentSpec {
@@ -53,6 +75,32 @@ export interface AgentSpec {
   readonly resume?: { readonly providerSessionId: string };
   /** Shell command that verifies the change, re-run after a rebase. */
   readonly validateCommand?: string;
+  /**
+   * JSON Schema the final answer must match. When set, the provider constrains
+   * its last message and returns the parsed value on the `done` event.
+   *
+   * This is how the orchestrator returns a decomposition without needing a
+   * provider-specific tool-calling API — a plain schema works on any provider
+   * that can produce structured output, and the ones that cannot simply do not
+   * advertise it.
+   */
+  readonly outputSchema?: Record<string, unknown>;
+  /**
+   * Tools the host implements, offered to the model alongside its built-in set.
+   *
+   * The model decides when to call them purely from `description` — nothing in
+   * Pied routes to a tool, so a description that does not say *when* to reach
+   * for it is a tool the model will not use.
+   */
+  readonly tools?: readonly HostTool[];
+  /** External MCP servers to attach to this session. */
+  readonly mcpServers?: Readonly<Record<string, McpServerConfig>>;
+}
+
+/** A tool implemented in the Pied process rather than by the provider. */
+export interface HostTool {
+  readonly definition: ToolDefinition;
+  readonly run: ToolHandler;
 }
 
 export interface Usage {
@@ -101,7 +149,12 @@ export type AgentEvent =
    * gate is actually working rather than trusting that it is.
    */
   | { readonly kind: 'guardDenied'; readonly command: string; readonly pattern: string }
-  | { readonly kind: 'done'; readonly usage?: Usage }
+  | {
+      readonly kind: 'done';
+      readonly usage?: Usage;
+      /** Present when the spec set `outputSchema` and the provider honoured it. */
+      readonly structuredOutput?: unknown;
+    }
   | { readonly kind: 'error'; readonly message: string };
 
 export interface AgentSession {

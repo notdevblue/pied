@@ -2,6 +2,31 @@ import { useState } from 'react';
 import type { AgentSnapshot, DomainEvent, StoredEvent } from '@pied/shared';
 import { agentLabel } from './daemon.js';
 
+export function AskBox({ onAsk, busy }: { onAsk: (request: string) => void; busy: boolean }) {
+  const [text, setText] = useState('');
+  return (
+    <form
+      className="ask"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const t = text.trim();
+        if (t.length === 0) return;
+        onAsk(t);
+        setText('');
+      }}
+    >
+      <input
+        value={text}
+        placeholder="what needs doing? the orchestrator will split it into a plan you approve"
+        onChange={(e) => setText(e.target.value)}
+      />
+      <button className="primary" type="submit" disabled={busy}>
+        {busy ? 'planning...' : 'ask'}
+      </button>
+    </form>
+  );
+}
+
 export function TabBar({
   agents,
   active,
@@ -25,6 +50,7 @@ export function TabBar({
             onClick={() => onSelect(a.agentId)}
           >
             <span className={`dot state-${a.state}`} aria-hidden />
+            {a.kind === 'orchestrator' && <span className="kind">plan</span>}
             <span className="tab-title">{agentLabel(a)}</span>
             {/* A waiting question is the one thing a user must not scroll to find. */}
             {waiting > 0 && <span className="badge">{waiting}</span>}
@@ -110,6 +136,19 @@ export function AgentTab({
           )}
         </div>
       </header>
+
+      {agent.kind === 'orchestrator' && agent.state === 'COMPLETED' && (
+        <div className="notice ok">
+          Planning finished. The proposal is at the top of the page — nothing runs until you
+          approve it.
+        </div>
+      )}
+
+      {agent.kind === 'worker' && agent.state === 'COMPLETED' && (
+        <div className="notice">
+          Finished without changing any files, so there is nothing to publish.
+        </div>
+      )}
 
       {agent.state === 'ORPHANED' && (
         <div className="notice">
