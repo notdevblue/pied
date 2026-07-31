@@ -21,10 +21,13 @@ export type LeaseMap = Record<string, Lease>;
 
 export class LeaseStore {
   readonly #file: string;
+  readonly #usedFile: string;
   #cache: LeaseMap | undefined;
+  #used: string[] | undefined;
 
   constructor(dataDir: string) {
     this.#file = join(dataDir, 'leases.json');
+    this.#usedFile = join(dataDir, 'slots-used.json');
   }
 
   read(): LeaseMap {
@@ -67,5 +70,36 @@ export class LeaseStore {
 
   slotFor(taskId: string): string | undefined {
     return Object.entries(this.read()).find(([, l]) => l.taskId === taskId)?.[0];
+  }
+
+  /**
+   * Slots that have carried a task before, tracked separately because a lease is
+   * deleted on release and this must outlive it.
+   *
+   * It answers `Workspace.fresh`: a slot straight out of `pied vcs setup` holds
+   * depot content and nothing else, so the project's setup command has to run in
+   * it. Once a task has built there, the build output survives `p4 revert`, and
+   * re-running setup on every dispatch would burn minutes for nothing.
+   */
+  wasUsed(slot: string): boolean {
+    if (!this.#used) {
+      try {
+        const parsed = JSON.parse(readFileSync(this.#usedFile, 'utf8')) as unknown;
+        this.#used = Array.isArray(parsed) ? parsed.filter((s) => typeof s === 'string') : [];
+      } catch {
+        this.#used = [];
+      }
+    }
+    return this.#used.includes(slot);
+  }
+
+  markUsed(slot: string): void {
+    if (this.wasUsed(slot)) return;
+    const next = [...(this.#used ?? []), slot];
+    mkdirSync(dirname(this.#usedFile), { recursive: true });
+    const tmp = `${this.#usedFile}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    renameSync(tmp, this.#usedFile);
+    this.#used = next;
   }
 }

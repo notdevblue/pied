@@ -105,7 +105,10 @@ describe('engine end to end', () => {
     else process.env['PIED_HOME'] = savedHome;
     if (savedScript === undefined) delete process.env['PIED_FAKE_SCRIPT'];
     else process.env['PIED_FAKE_SCRIPT'] = savedScript;
-    rmSync(sandbox.base, { recursive: true, force: true });
+    // Windows keeps a directory locked for a moment after a process that had it
+    // as its cwd exits — workspace.setup spawns one. Retry rather than fail the
+    // test on cleanup.
+    rmSync(sandbox.base, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
   });
 
   async function boot(): Promise<Runtime> {
@@ -220,6 +223,80 @@ describe('engine end to end', () => {
         'cli',
       ),
     ).rejects.toThrow(/orphaned/i);
+  });
+
+  it('makes a fresh workspace buildable before the agent touches it', async () => {
+    // A worktree holds tracked files and nothing else — no node_modules, no
+    // venv. Without this the agent edits code it cannot compile or test.
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ defaultProvider: 'fake', workspace: { setup: 'mkdir deps-installed' } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-3' },
+      { kind: 'write', path: 'out.txt', content: 'ok\n' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'READY_FOR_REVIEW',
+      'the agent to finish',
+    );
+
+    const worktree = agentOf(await rt.engine.status(), agentId).workspaceRoot!;
+    expect(existsSync(join(worktree, 'deps-installed'))).toBe(true);
+
+    // The run is in the log, so a four-minute `npm ci` does not read as a hang.
+    const phases = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'workspace.setup')
+      .map((e) => (e.event as { phase: string }).phase);
+    expect(phases).toEqual(['start', 'ok']);
+
+    // Give the workspace back through the provider rather than leaving the
+    // sandbox teardown to race the `git status` calls status() is still making.
+    await rt.bus.execute({ type: 'agent.discard', agentId }, 'cli');
+  });
+
+  it('refuses to start an agent whose workspace setup failed, and keeps the lease', async () => {
+    // Starting anyway would produce an agent that cannot build, reports success
+    // it never verified, and looks identical to one that worked.
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ defaultProvider: 'fake', workspace: { setup: 'exit 3' } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([{ kind: 'done' }]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const failed = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'FAILED',
+      'the dispatch to fail',
+    );
+
+    const errors = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'agent.error')
+      .map((e) => (e.event as { message: string }).message);
+    expect(errors.join('\n')).toMatch(/workspace\.setup/);
+    // The workspace it already took is still leased and still on disk.
+    expect(existsSync(agentOf(failed, agentId).workspaceRoot!)).toBe(true);
+  });
+
+  it('does not re-run setup on a workspace that already has build state', async () => {
+    // A reused Perforce slot is warm; paying for `npm ci` again on every
+    // dispatch would be minutes of nothing.
+    const rt = await boot();
+    const vcs = await rt.registry.detectVcs(sandbox.work);
+    const first = await vcs!.provider.acquire('warm-slot');
+    expect(first.fresh).toBe(true);
+    const again = await vcs!.provider.acquire('warm-slot');
+    expect(again.fresh).toBe(false);
+    await vcs!.provider.release(again, 'discarded');
   });
 
   it('refuses to release a workspace as published when nothing was pushed', async () => {

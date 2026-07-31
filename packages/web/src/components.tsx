@@ -94,6 +94,17 @@ function renderEvent(stored: StoredEvent<DomainEvent>): { cls: string; text: str
       return { cls: e.ok ? 'state' : 'error', text: e.detail };
     case 'workspace.acquired':
       return { cls: 'state', text: `workspace ${e.root}` };
+    case 'workspace.setup':
+      // Without this a dispatch that spends minutes on `npm ci` looks hung.
+      switch (e.phase) {
+        case 'start':
+          return { cls: 'tool', text: `→ preparing workspace: ${e.command}` };
+        case 'ok':
+          return { cls: 'state', text: `workspace ready (${e.detail ?? 'ok'})` };
+        case 'failed':
+          return { cls: 'error', text: `workspace setup failed: ${e.detail ?? ''}` };
+      }
+      return null;
     default:
       return null;
   }

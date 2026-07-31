@@ -39,6 +39,26 @@ import {
   type ProposedPlan,
 } from './orchestrator/plan-schema.js';
 import { orchestratorPrompt } from './orchestrator/prompt.js';
+import { runShell, tail } from './shell.js';
+
+/**
+ * What a worker is actually told, as opposed to what the user asked for.
+ *
+ * `validateCommand` used to reach the agent only on the rebase path, so
+ * `--validate "npm test"` meant "re-run this if you get rebased" — not what the
+ * flag name says, and the agent finished without ever running it. Composed here
+ * rather than in a provider so every provider behaves the same, and kept out of
+ * the stored `spec.instruction` so the log keeps the user's words.
+ */
+export function workerTask(spec: TaskSpec): string {
+  if (spec.validateCommand === undefined) return spec.instruction;
+  return (
+    `${spec.instruction}\n\n` +
+    `Before you report this done, run \`${spec.validateCommand}\` in this workspace and ` +
+    `include its actual result. If it fails, fix the cause and run it again. ` +
+    `Do not describe the change as working on the strength of having written it.`
+  );
+}
 
 export class EngineError extends Error {
   readonly code: string;
@@ -140,7 +160,7 @@ export class Engine {
       try {
         const session = await adapter!.start({
           agentId: agent.agentId,
-          task: agent.spec.instruction,
+          task: agent.kind === 'orchestrator' ? agent.spec.instruction : workerTask(agent.spec),
           cwd: cwd!,
           ...(agent.spec.model === undefined ? {} : { model: agent.spec.model }),
           guard:
@@ -381,13 +401,64 @@ export class Engine {
       handle: ws.handle,
     });
 
+    await this.#provisionWorkspace(agentId, ws);
+
     return adapter.start({
       agentId,
-      task: spec.instruction,
+      task: workerTask(spec),
       cwd: ws.root,
       ...(spec.model === undefined ? {} : { model: spec.model }),
       guard: buildGuardPolicy(ws.root),
       ...(spec.validateCommand === undefined ? {} : { validateCommand: spec.validateCommand }),
+    });
+  }
+
+  /**
+   * Make a fresh workspace buildable before the agent is allowed to touch it.
+   *
+   * A checkout is not a buildable tree — `node_modules`, a venv, `obj/` and
+   * every other untracked artifact are missing — so an agent dropped straight
+   * into one can edit code but cannot compile or test what it wrote, and will
+   * report success it never verified. Which command fixes that is a property of
+   * the project, not of git or Perforce, which is why it lives here rather than
+   * in a VCS plugin.
+   *
+   * Throwing leaves the agent FAILED with the command and its output, and the
+   * lease held: the workspace already exists and may be worth inspecting.
+   */
+  async #provisionWorkspace(agentId: string, ws: Workspace): Promise<void> {
+    const command = this.#opts.config.workspace.setup;
+    if (!command || !ws.fresh) return;
+
+    this.#emit({ type: 'workspace.setup', agentId, command, phase: 'start' });
+    const startedAt = Date.now();
+    const result = await runShell(ws.root, command, this.#opts.config.workspace.setupTimeoutMs);
+    const durationMs = Date.now() - startedAt;
+
+    if (result.code !== 0) {
+      const detail = tail(result.stderr || result.stdout, 2000);
+      this.#emit({
+        type: 'workspace.setup',
+        agentId,
+        command,
+        phase: 'failed',
+        detail,
+        durationMs,
+      });
+      throw new EngineError(
+        'workspace.setupFailed',
+        `workspace.setup ("${command}") exited ${result.code} in ${ws.root}: ${detail}`,
+        'Fix the command with `pied config set workspace.setup "<cmd>"`, or run it by hand in that workspace and dispatch again.',
+      );
+    }
+
+    this.#emit({
+      type: 'workspace.setup',
+      agentId,
+      command,
+      phase: 'ok',
+      detail: `finished in ${Math.round(durationMs / 1000)}s`,
+      durationMs,
     });
   }
 

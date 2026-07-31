@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 110 tests, no network, no real model calls
+npm test                 # 117 tests, no network, no real model calls
 ```
 
 ## The four invariants
@@ -99,6 +99,13 @@ packages/
   Exiting mid-close trips a libuv assertion on Windows.
 - **The daemon reports `projectDir` on `/health` and the client checks it.** One
   daemon serves one project but the port is global.
+- **`workspace.setup` runs a command instead of linking dependencies in.** A
+  shared `node_modules` would let one agent's `npm install` break another
+  agent's build mid-run, with nothing in the log to attribute it to. Slower and
+  isolated beats faster and silently entangled.
+- **`workspace.setup` has no default.** Guessing either burns minutes per
+  dispatch or does nothing useful; `doctor` detects the gap from a lockfile and
+  warns, which is the same detect-don't-guess rule as `automatable: false`.
 
 ## Writing a plugin
 

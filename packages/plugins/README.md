@@ -128,6 +128,17 @@ export default defineVcs({
 });
 ```
 
+**Report `fresh` honestly.** A `Workspace` says whether its root carries build
+state from earlier work — did you create this directory, or hand back one that
+already existed? A checkout is not a buildable tree: `node_modules`, a venv and
+`obj/` are untracked and therefore absent, so the core runs the project's
+`workspace.setup` in a fresh root before the agent starts. Say `fresh: true` when
+you did not create it and the agent gets an unbuildable tree; say `false` on a
+new one and every dispatch pays for setup again.
+
+Which command makes a tree buildable is a property of the *project*, not of your
+VCS — do not run `npm install` from a plugin.
+
 **`release(ws, 'published')` must verify that something was actually published**
 before it destroys anything. `vcs-git` checks the branch exists on the remote and
 throws otherwise. There is deliberately no `crashed` release reason: work that

@@ -27,13 +27,33 @@ export interface PiedConfig {
      */
     readonly enabled: boolean;
   };
+  readonly workspace: {
+    /**
+     * Command run in a fresh agent workspace before the agent starts.
+     *
+     * A checkout is not a buildable tree — `node_modules`, a venv, `obj/`, and
+     * every other untracked artifact are missing, so without this an agent can
+     * edit code but cannot compile or test what it wrote. `npm ci`, `uv sync`,
+     * `dotnet restore`, whatever this project needs.
+     *
+     * Unset by default: only the user knows how their project builds, and
+     * guessing either burns minutes per dispatch or does nothing useful.
+     * `pied doctor` warns when a project looks like it needs one.
+     */
+    readonly setup?: string;
+    /** Its own budget — a cold dependency cache blows past any general timeout. */
+    readonly setupTimeoutMs: number;
+  };
   readonly plugins: Readonly<Record<string, Record<string, unknown>>>;
 }
+
+const DEFAULT_SETUP_TIMEOUT_MS = 15 * 60 * 1000;
 
 export const DEFAULT_CONFIG: PiedConfig = {
   port: DEFAULT_PORT,
   mcp: { allowDirectDispatch: false },
   autoPublish: { enabled: false },
+  workspace: { setupTimeoutMs: DEFAULT_SETUP_TIMEOUT_MS },
   plugins: {},
 };
 
@@ -90,6 +110,7 @@ export function loadConfig(projectDir: string): ConfigLoadResult {
 
   const mcpRaw = (o['mcp'] ?? {}) as Record<string, unknown>;
   const autoRaw = (o['autoPublish'] ?? {}) as Record<string, unknown>;
+  const wsRaw = (o['workspace'] ?? {}) as Record<string, unknown>;
   const pluginsRaw = o['plugins'];
   let plugins: Record<string, Record<string, unknown>> = {};
   if (pluginsRaw !== undefined) {
@@ -102,6 +123,7 @@ export function loadConfig(projectDir: string): ConfigLoadResult {
 
   const defaultProvider = str(o['defaultProvider'], 'defaultProvider');
   const defaultModel = str(o['defaultModel'], 'defaultModel');
+  const workspaceSetup = str(wsRaw['setup'], 'workspace.setup');
 
   return {
     config: {
@@ -112,6 +134,14 @@ export function loadConfig(projectDir: string): ConfigLoadResult {
         allowDirectDispatch: bool(mcpRaw['allowDirectDispatch'], false, 'mcp.allowDirectDispatch'),
       },
       autoPublish: { enabled: bool(autoRaw['enabled'], false, 'autoPublish.enabled') },
+      workspace: {
+        ...(workspaceSetup === undefined ? {} : { setup: workspaceSetup }),
+        setupTimeoutMs: num(
+          wsRaw['setupTimeoutMs'],
+          DEFAULT_SETUP_TIMEOUT_MS,
+          'workspace.setupTimeoutMs',
+        ),
+      },
       plugins,
     },
     warnings,

@@ -116,6 +116,20 @@ export type DomainEvent =
       readonly handle: Readonly<Record<string, string>>;
     }
   | {
+      /**
+       * The project's `workspace.setup` running in a fresh workspace. Recorded
+       * because a dispatch that spends four minutes on `npm ci` with nothing in
+       * the log reads as a hang.
+       */
+      readonly type: 'workspace.setup';
+      readonly agentId: string;
+      readonly command: string;
+      readonly phase: 'start' | 'ok' | 'failed';
+      /** Present on `ok` and `failed`. */
+      readonly detail?: string;
+      readonly durationMs?: number;
+    }
+  | {
       readonly type: 'workspace.released';
       readonly agentId: string;
       readonly workspaceId: string;

@@ -23,6 +23,22 @@ function slug(s: string): string {
   return s.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'task';
 }
 
+/**
+ * Compare a path against one git printed.
+ *
+ * `git worktree list --porcelain` reports forward slashes even on Windows, so a
+ * raw substring test against a `join()`ed path never matches there and the
+ * reuse branch silently becomes "add it again" — which fails, because the branch
+ * is already checked out. Drive-letter case can differ too.
+ */
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string): string => {
+    const slashes = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    return process.platform === 'win32' ? slashes.toLowerCase() : slashes;
+  };
+  return norm(a) === norm(b);
+}
+
 class GitWorkspaceProvider implements WorkspaceProvider {
   readonly #host: PluginHostApi;
   readonly #remote: string;
@@ -102,14 +118,21 @@ class GitWorkspaceProvider implements WorkspaceProvider {
     // Re-acquiring the same task reuses its worktree rather than failing —
     // this is the path a restarted daemon takes when it still holds the lease.
     const existing = await git(this.#repo, ['worktree', 'list', '--porcelain']);
-    if (!existing.stdout.includes(root)) {
+    const roots = existing.stdout
+      .split('\n')
+      .filter((l) => l.startsWith('worktree '))
+      .map((l) => l.slice('worktree '.length).trim());
+    const fresh = !roots.some((r) => samePath(r, root));
+    if (fresh) {
       const add = await git(this.#repo, ['worktree', 'add', '-B', branch, root, 'HEAD']);
       if (add.code !== 0) {
         throw new Error(`git worktree add failed: ${add.stderr.trim() || add.stdout.trim()}`);
       }
     }
 
-    return { id: branch, root, taskId, handle: { branch, baseBranch, remote: this.#remote } };
+    // A new worktree holds tracked files and nothing else — no node_modules, no
+    // venv, no build output. A reused one still has whatever the last run left.
+    return { id: branch, root, taskId, fresh, handle: { branch, baseBranch, remote: this.#remote } };
   }
 
   async #currentBranch(): Promise<string> {

@@ -214,6 +214,10 @@ class P4PoolProvider implements WorkspaceProvider {
       id: client,
       root: this.#slotRoot(index),
       taskId,
+      // A slot no task has finished in holds depot content and nothing else.
+      // Marked on release rather than on acquire so a daemon that dies mid-setup
+      // re-runs it on the way back up instead of handing out an unbuildable root.
+      fresh: !this.#leases.wasUsed(String(index)),
       handle: { slot: String(index), client, changelist },
     };
   }
@@ -328,7 +332,12 @@ class P4PoolProvider implements WorkspaceProvider {
       await p4(ws.root, ['change', '-d', cl]);
     }
 
-    if (slot !== undefined) this.#leases.release(slot);
+    if (slot !== undefined) {
+      // Whatever the task left behind — build output, a venv — outlives the
+      // revert, so the next task in this slot must not pay for setup again.
+      this.#leases.markUsed(slot);
+      this.#leases.release(slot);
+    }
   }
 
   // ----------------------------------------------------------------- doctor

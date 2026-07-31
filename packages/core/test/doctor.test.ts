@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,6 +98,31 @@ describe('doctor', () => {
     expect(check?.fix?.command).toMatch(/^pied config set defaultProvider /);
     // Which provider they meant is a user decision, not a guess.
     expect(check?.fix?.automatable).toBe(false);
+  });
+
+  it('warns when a project installs dependencies but nothing provisions a workspace', async () => {
+    // A worktree holds tracked files and nothing else, so without a setup
+    // command an agent can edit code it has no way to build or test.
+    writeFileSync(join(home, 'package-lock.json'), '{}', 'utf8');
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+    });
+    const check = report.checks.find((c) => c.id === 'workspace.setup');
+    expect(check?.status).toBe('warn');
+    expect(check?.fix?.command).toBe('pied config set workspace.setup "npm ci"');
+    expect(check?.fix?.automatable).toBe(false);
+  });
+
+  it('says nothing about provisioning once a setup command is configured', async () => {
+    writeFileSync(join(home, 'package-lock.json'), '{}', 'utf8');
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: { ...DEFAULT_CONFIG, workspace: { setup: 'npm ci', setupTimeoutMs: 1000 } },
+      projectDir: home,
+    });
+    expect(report.checks.some((c) => c.id === 'workspace.setup')).toBe(false);
   });
 
   it('fails when a plugin failed to load, and names it', async () => {

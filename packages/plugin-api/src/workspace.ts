@@ -12,6 +12,21 @@ export interface Workspace {
    * calls — a git branch, a Perforce changelist number, a pool slot index.
    */
   readonly handle: Readonly<Record<string, string>>;
+  /**
+   * `true` when this root carries no build state from earlier work — a git
+   * worktree that was just created, a pool slot used for the first time.
+   *
+   * A checkout is not a buildable tree: `node_modules`, a venv, `obj/`, and
+   * anything else the VCS does not track are absent, so an agent dropped into a
+   * fresh root cannot compile or test its own change. The core runs the
+   * project's `workspace.setup` command when this is `true` and skips it when a
+   * reused root already has that state — re-running `npm ci` on every dispatch
+   * against a warm pool slot is pure waste.
+   *
+   * Report what you know by construction: did you create this directory, or
+   * hand back one that already existed?
+   */
+  readonly fresh: boolean;
 }
 
 export interface PublishResult {

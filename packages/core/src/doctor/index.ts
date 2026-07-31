@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import type { DoctorCheck, DoctorReport } from '@pied/plugin-api';
 import type { PiedConfig } from '../config.js';
 import type { PluginRegistry } from '../plugins/registry.js';
@@ -157,6 +159,25 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         },
   );
 
+  // Can a dispatched agent actually build what it edits? ------------------
+  if (deps.config.workspace.setup === undefined) {
+    const detected = detectDependencyManager(deps.projectDir);
+    if (detected) {
+      checks.push({
+        id: 'workspace.setup',
+        status: 'warn',
+        detail:
+          `${detected.marker} is present, so this project installs dependencies, but workspace.setup is unset — ` +
+          `an agent gets a fresh checkout with none of them and can edit code without being able to build or test it`,
+        fix: {
+          command: `pied config set workspace.setup "${detected.command}"`,
+          automatable: false,
+          reason: 'Only the user knows how this project builds; the suggested command is a guess from the lockfile.',
+        },
+      });
+    }
+  }
+
   // Policy toggles that weaken the approval gates ------------------------
   if (deps.config.autoPublish.enabled) {
     checks.push({
@@ -191,6 +212,33 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
 
   const ok = checks.every((c) => c.status !== 'fail');
   return { ok, checks };
+}
+
+/**
+ * A lockfile means a fresh checkout is missing its dependencies.
+ *
+ * Deliberately lockfile-driven rather than clever: a lockfile is unambiguous
+ * evidence that something must be installed before the tree builds, and the
+ * command it implies is a good enough starting point for a suggestion the user
+ * has to approve anyway. A project with no entry here (a C++ tree, a docs repo)
+ * gets no warning — silence here is "nothing detected", not "nothing needed".
+ */
+const DEPENDENCY_MARKERS: readonly { readonly marker: string; readonly command: string }[] = [
+  { marker: 'pnpm-lock.yaml', command: 'pnpm install --frozen-lockfile' },
+  { marker: 'yarn.lock', command: 'yarn install --immutable' },
+  { marker: 'bun.lockb', command: 'bun install' },
+  { marker: 'package-lock.json', command: 'npm ci' },
+  { marker: 'uv.lock', command: 'uv sync' },
+  { marker: 'poetry.lock', command: 'poetry install' },
+  { marker: 'Gemfile.lock', command: 'bundle install' },
+  { marker: 'Cargo.lock', command: 'cargo fetch' },
+  { marker: 'go.sum', command: 'go mod download' },
+];
+
+function detectDependencyManager(
+  projectDir: string,
+): { readonly marker: string; readonly command: string } | undefined {
+  return DEPENDENCY_MARKERS.find((m) => existsSync(join(projectDir, m.marker)));
 }
 
 function nodeCheck(): DoctorCheck {

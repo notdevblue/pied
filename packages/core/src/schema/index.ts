@@ -47,6 +47,22 @@ const CONFIG_SCHEMA = {
         },
       },
     },
+    workspace: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        setup: {
+          type: 'string',
+          description:
+            'Command run in a fresh agent workspace before the agent starts, e.g. "npm ci" or "uv sync". A checkout is not a buildable tree: without this an agent can edit code but cannot compile or test it. Unset by default.',
+        },
+        setupTimeoutMs: {
+          type: 'integer',
+          default: 900000,
+          description: 'Budget for workspace.setup. A cold dependency cache needs minutes.',
+        },
+      },
+    },
     plugins: {
       type: 'object',
       description: 'Per-plugin config, keyed by plugin id. Validated against each plugin configSchema.',
