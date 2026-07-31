@@ -41,6 +41,16 @@ export function daemonLogFile(): string {
   return join(piedHome(), 'logs', 'daemon.log');
 }
 
+/**
+ * Which projects Pied knows about, and the port each one's daemon uses.
+ *
+ * Machine-wide rather than per project — a project cannot hold the list of all
+ * projects, and the port has to be resolvable before its daemon exists.
+ */
+export function projectsFile(): string {
+  return join(piedHome(), 'projects.json');
+}
+
 export function eventLogFile(projectDir: string): string {
   return join(projectDir, '.pied', 'pied.sqlite');
 }

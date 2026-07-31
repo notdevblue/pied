@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 169 tests, no network, no real model calls
+npm test                 # 191 tests, no network, no real model calls
 ```
 
 ## The four invariants
@@ -71,7 +71,7 @@ packages/
   shared/       command union, COMMAND_POLICY, domain events, agent states
   core/         event log, projection, plugin host, engine, bus, daemon, doctor
   cli/          pied ... — non-interactive and --json, except `pied tui`
-  tui/          ink dashboard for the terminal; loaded by path, only by `pied tui`
+  tui/          ink dashboard for the terminal; the only surface spanning projects
   web/          React SPA served by the daemon; an observer that can come and go
   plugins/      bundled plugins, loaded by the same loader as user plugins
 ```
@@ -99,7 +99,27 @@ packages/
 - **The CLI sets `process.exitCode` instead of calling `process.exit()`.**
   Exiting mid-close trips a libuv assertion on Windows.
 - **The daemon reports `projectDir` on `/health` and the client checks it.** One
-  daemon serves one project but the port is global.
+  daemon serves one project, and that has not changed — what changed is that the
+  port no longer has to be global. `PIED_HOME/projects.json` maps each project
+  to a port, written by the daemon when it binds; the first project keeps 4517
+  and later ones take the next free number. Before that everything defaulted to
+  4517, so the second project on a machine could only be reached by hand-editing
+  its config. The registry holds reservations, not claims about what is running:
+  whether a daemon is up is answered by asking it and by nothing else, because a
+  pid or a live flag in that file is a cache that goes stale the first time a
+  process is killed.
+- **`pied tui` holds one client per project; the core never learns there is more
+  than one.** The cross-project view is assembled in the terminal. Teaching the
+  daemon about several projects would mean a projectId on every event or a log
+  per project, which reopens the replay model to buy a view.
+- **The TUI never emits `dimColor`.** That is SGR 2 (faint), which many
+  terminals draw at about half the foreground, and it was on every meta line,
+  hint and notice — text a person has to read. Anything that must be read is
+  drawn in the terminal's own foreground; what recedes uses a measured grey.
+  Accents are hex rather than the 16 ANSI names, because a named colour is
+  whatever the user's theme says it is and then no contrast claim can be made.
+  Two palettes, chosen by `PIED_HOME/tui.json` (machine-wide, not per project —
+  this surface shows several at once and could not pick one to believe).
 - **`pied tui` is the one interactive command, and it adds no capability the
   non-interactive ones lack.** Every keystroke marshals a `Command` and calls the
   same bus over the same socket, identifying as `cli`. There is no `tui` origin:

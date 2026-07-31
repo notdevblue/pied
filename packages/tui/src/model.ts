@@ -3,59 +3,97 @@ import type {
   DomainEvent,
   PendingApproval,
   PlanSnapshot,
+  RenderedLine,
   StatusSnapshot,
   StoredEvent,
 } from '@pied/shared';
-import { renderEvent, type RenderedLine } from '@pied/shared';
+import { renderEvent } from '@pied/shared';
+import type { ProjectView } from './fleet.js';
 
 /**
  * Everything the TUI computes without a terminal attached.
  *
  * Selection, geometry and "what does enter do here" live in this file so they
- * can be tested without rendering. The components below are meant to be dumb.
+ * can be tested without rendering. The components are meant to be dumb.
  */
 
+export interface ProjectRow {
+  readonly kind: 'project';
+  readonly key: string;
+  readonly project: ProjectView;
+}
 export interface GateApprovalRow {
   readonly kind: 'approval';
   readonly key: string;
+  readonly project: ProjectView;
   readonly approval: PendingApproval;
 }
 export interface GatePlanRow {
   readonly kind: 'plan';
   readonly key: string;
+  readonly project: ProjectView;
   readonly plan: PlanSnapshot;
 }
 export interface AgentRow {
   readonly kind: 'agent';
   readonly key: string;
+  readonly project: ProjectView;
   readonly agent: AgentSnapshot;
 }
-export type Row = GateApprovalRow | GatePlanRow | AgentRow;
+export type Row = ProjectRow | GateApprovalRow | GatePlanRow | AgentRow;
 
 /**
- * One cursor over gates and agents both.
+ * One cursor over gates, projects and agents alike.
  *
  * The gates stay visually separate at the top because they are the "nothing
  * happens until you act" items, but giving them their own keys would fall apart
- * the moment there are two of them. One list, one `enter`.
+ * the moment there are two of them — and with several projects there routinely
+ * are. One list, one `enter`.
  *
- * Outbound approvals come before plans for the same reason they do on the web:
- * one of them is about to leave the machine.
+ * Gates from every project are pooled and shown together: which project a
+ * pending publish belongs to is a detail of the row, not a reason to make the
+ * user go looking for it.
  */
-export function buildRows(s: StatusSnapshot): Row[] {
+export function buildRows(projects: readonly ProjectView[]): Row[] {
   const rows: Row[] = [];
-  for (const a of s.approvals) {
-    rows.push({ kind: 'approval', key: `approval:${a.approvalId}`, approval: a });
+  for (const project of projects) {
+    for (const a of project.snapshot.approvals) {
+      rows.push({
+        kind: 'approval',
+        key: `approval:${project.entry.dir}:${a.approvalId}`,
+        project,
+        approval: a,
+      });
+    }
   }
-  for (const p of s.plans) {
-    if (p.status === 'proposed') rows.push({ kind: 'plan', key: `plan:${p.planId}`, plan: p });
+  for (const project of projects) {
+    for (const p of project.snapshot.plans) {
+      if (p.status !== 'proposed') continue;
+      rows.push({ kind: 'plan', key: `plan:${project.entry.dir}:${p.planId}`, project, plan: p });
+    }
   }
-  for (const a of s.agents) rows.push({ kind: 'agent', key: `agent:${a.agentId}`, agent: a });
+  for (const project of projects) {
+    rows.push({ kind: 'project', key: `project:${project.entry.dir}`, project });
+    if (project.collapsed) continue;
+    for (const a of project.snapshot.agents) {
+      rows.push({
+        kind: 'agent',
+        key: `agent:${project.entry.dir}:${a.agentId}`,
+        project,
+        agent: a,
+      });
+    }
+  }
   return rows;
 }
 
 export function gateRows(rows: readonly Row[]): (GateApprovalRow | GatePlanRow)[] {
-  return rows.filter((r): r is GateApprovalRow | GatePlanRow => r.kind !== 'agent');
+  return rows.filter((r): r is GateApprovalRow | GatePlanRow => r.kind === 'approval' || r.kind === 'plan');
+}
+
+/** Project headers and their agents, in rail order. */
+export function railRows(rows: readonly Row[]): (ProjectRow | AgentRow)[] {
+  return rows.filter((r): r is ProjectRow | AgentRow => r.kind === 'project' || r.kind === 'agent');
 }
 
 export function agentRows(rows: readonly Row[]): AgentRow[] {
@@ -77,7 +115,7 @@ export function initialCursor(rows: readonly Row[]): string | undefined {
     agents.find((r) => r.agent.pending.length > 0) ??
     agents.find((r) => r.agent.state === 'AWAITING_APPROVAL') ??
     agents[0];
-  return needsUser?.key;
+  return (needsUser ?? rows[0])?.key;
 }
 
 /** Keep the current row if it still exists; only re-pick when it is gone. */
@@ -101,36 +139,46 @@ export function moveCursor(
 /**
  * What `enter` does on the selected row.
  *
- * Every one of these except `answer` is a human gate, and each opens a confirm
- * overlay whose default focus is the safe choice. One stray keystroke must not
- * be able to push to a remote.
+ * Every one of these except `answer` and `project` is a human gate, and each
+ * opens a confirm overlay whose default focus is the safe choice. One stray
+ * keystroke must not be able to push to a remote.
  */
 export type Action =
   | { readonly kind: 'none' }
-  | { readonly kind: 'answer'; readonly agentId: string; readonly requestId: string; readonly question: string }
-  | { readonly kind: 'toolDecision'; readonly agentId: string; readonly requestId: string; readonly detail: string }
-  | { readonly kind: 'publish'; readonly agentId: string }
-  | { readonly kind: 'plan'; readonly planId: string }
-  | { readonly kind: 'outbound'; readonly approvalId: string };
+  | { readonly kind: 'connect'; readonly dir: string }
+  | { readonly kind: 'collapse'; readonly dir: string }
+  | { readonly kind: 'answer'; readonly dir: string; readonly agentId: string; readonly requestId: string }
+  | { readonly kind: 'toolDecision'; readonly dir: string; readonly agentId: string; readonly requestId: string; readonly detail: string }
+  | { readonly kind: 'publish'; readonly dir: string; readonly agentId: string }
+  | { readonly kind: 'plan'; readonly dir: string; readonly planId: string }
+  | { readonly kind: 'outbound'; readonly dir: string; readonly approvalId: string };
 
 export function actionFor(row: Row | undefined): Action {
   if (!row) return { kind: 'none' };
-  if (row.kind === 'approval') return { kind: 'outbound', approvalId: row.approval.approvalId };
-  if (row.kind === 'plan') return { kind: 'plan', planId: row.plan.planId };
+  const dir = row.project.entry.dir;
+
+  if (row.kind === 'project') {
+    return row.project.status === 'connected'
+      ? { kind: 'collapse', dir }
+      : { kind: 'connect', dir };
+  }
+  if (row.kind === 'approval') return { kind: 'outbound', dir, approvalId: row.approval.approvalId };
+  if (row.kind === 'plan') return { kind: 'plan', dir, planId: row.plan.planId };
 
   const a = row.agent;
   const pending = a.pending[0];
   if (pending) {
     return pending.kind === 'ask'
-      ? { kind: 'answer', agentId: a.agentId, requestId: pending.requestId, question: pending.text }
+      ? { kind: 'answer', dir, agentId: a.agentId, requestId: pending.requestId }
       : {
           kind: 'toolDecision',
+          dir,
           agentId: a.agentId,
           requestId: pending.requestId,
           detail: pending.text,
         };
   }
-  if (a.state === 'AWAITING_APPROVAL') return { kind: 'publish', agentId: a.agentId };
+  if (a.state === 'AWAITING_APPROVAL') return { kind: 'publish', dir, agentId: a.agentId };
   return { kind: 'none' };
 }
 
@@ -166,7 +214,7 @@ export function geometry(cols: number, rows: number, gates: number): Geometry {
     1 + // header
     (gates > 0 ? gates + 1 : 0) +
     (narrow ? 1 : 0) + // the tab strip that stands in for the rail
-    1 + // input
+    1 + // status or input
     (showHints ? 1 : 0);
   return {
     cols,
@@ -280,7 +328,7 @@ export function pinnedFor(a: AgentSnapshot): Pinned {
 export interface PinnedView {
   readonly kind: Pinned['kind'];
   readonly bordered: boolean;
-  readonly colour: string;
+  readonly tone: 'attention' | 'accent';
   readonly title: string;
   readonly lines: readonly string[];
   /** Exactly what the component will draw, borders included. */
@@ -299,7 +347,7 @@ export function pinnedView(p: Pinned, width: number, cap: number): PinnedView {
   const none: PinnedView = {
     kind: 'none',
     bordered: false,
-    colour: 'yellow',
+    tone: 'attention',
     title: '',
     lines: [],
     height: 0,
@@ -324,7 +372,7 @@ export function pinnedView(p: Pinned, width: number, cap: number): PinnedView {
     return {
       kind: 'question',
       bordered: true,
-      colour: 'yellow',
+      tone: 'attention',
       title: 'question',
       lines,
       height: lines.length + 3,
@@ -336,7 +384,7 @@ export function pinnedView(p: Pinned, width: number, cap: number): PinnedView {
     return {
       kind: 'permission',
       bordered: true,
-      colour: 'yellow',
+      tone: 'attention',
       title: 'permission requested',
       lines,
       height: lines.length + 3,
@@ -349,7 +397,7 @@ export function pinnedView(p: Pinned, width: number, cap: number): PinnedView {
   return {
     kind: 'publish',
     bordered: true,
-    colour: 'cyan',
+    tone: 'accent',
     title: `ready to publish — ${p.files.length} file(s) changed`,
     lines,
     height: lines.length + 3,
@@ -401,4 +449,29 @@ export function visibleSlice<T>(lines: readonly T[], height: number, scroll: num
 
 export function clampScroll(total: number, height: number, scroll: number): number {
   return Math.min(Math.max(0, total - height), Math.max(0, scroll));
+}
+
+/** Header summary: what is up, and how much of it wants you. */
+export function fleetSummary(projects: readonly ProjectView[]): string {
+  const live = projects.filter((p) => p.status === 'connected');
+  const agents = live.reduce((n, p) => n + p.snapshot.agents.length, 0);
+  const waiting = live.reduce(
+    (n, p) =>
+      n +
+      p.snapshot.approvals.length +
+      p.snapshot.plans.filter((x) => x.status === 'proposed').length +
+      p.snapshot.agents.filter(
+        (a) => a.pending.length > 0 || a.state === 'AWAITING_APPROVAL' || a.state === 'ORPHANED',
+      ).length,
+    0,
+  );
+  const parts = [`${live.length}/${projects.length} projects`, `${agents} agents`];
+  if (waiting > 0) parts.push(`${waiting} waiting`);
+  return parts.join(' · ');
+}
+
+const EMPTY_SNAPSHOT: StatusSnapshot = { agents: [], plans: [], approvals: [], capacity: null };
+
+export function emptySnapshot(): StatusSnapshot {
+  return EMPTY_SNAPSHOT;
 }

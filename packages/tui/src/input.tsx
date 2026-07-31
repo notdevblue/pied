@@ -27,6 +27,7 @@ export interface KeyLike {
   readonly ctrl?: boolean;
   readonly meta?: boolean;
   readonly tab?: boolean;
+  readonly shift?: boolean;
   readonly upArrow?: boolean;
   readonly downArrow?: boolean;
 }

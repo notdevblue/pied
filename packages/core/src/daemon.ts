@@ -7,15 +7,21 @@ import type { Command, ClientMessage, Origin, ServerMessage } from '@pied/shared
 import { DEFAULT_HOST, PIED_VERSION } from '@pied/shared';
 import { toPiedError } from './bus.js';
 import { piedHome } from './paths.js';
+import { registerProject } from './projects.js';
 import type { Runtime } from './runtime.js';
 
 export interface DaemonOptions {
   readonly runtime: Runtime;
   readonly port?: number;
   readonly host?: string;
+  /** The user named this port, so do not step past it when it is busy. */
+  readonly portExplicit?: boolean;
   /** Directory of the built web SPA. Optional — the daemon is fully usable headless. */
   readonly webDir?: string;
 }
+
+/** How far to walk looking for a free port before giving up. */
+const PORT_SEARCH_SPAN = 64;
 
 const TEXT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -52,7 +58,8 @@ export function ensureToken(): string {
 
 export class Daemon {
   readonly #runtime: Runtime;
-  readonly #port: number;
+  #port: number;
+  readonly #portExplicit: boolean;
   readonly #host: string;
   readonly #webDir: string | undefined;
   readonly #token: string;
@@ -62,6 +69,7 @@ export class Daemon {
   constructor(opts: DaemonOptions) {
     this.#runtime = opts.runtime;
     this.#port = opts.port ?? opts.runtime.config.port;
+    this.#portExplicit = opts.portExplicit ?? false;
     this.#host = opts.host ?? DEFAULT_HOST;
     this.#webDir = opts.webDir;
     this.#token = ensureToken();
@@ -108,19 +116,50 @@ export class Daemon {
     this.#http = http;
     this.#wss = wss;
 
-    await new Promise<void>((res, rej) => {
-      http.once('error', rej);
-      http.listen(this.#port, this.#host, () => {
-        http.removeListener('error', rej);
-        res();
-      });
-    });
+    this.#port = await this.#listen(http);
+
+    // Record where this project answers, so another surface can find it without
+    // being told. The registry is written after the bind succeeds — a port we
+    // failed to take is not a port anyone should be sent to.
+    registerProject(this.#runtime.projectDir, this.#port);
 
     this.#runtime.logger.info('daemon listening', {
       url: `http://${this.#host}:${this.#port}`,
+      project: this.#runtime.projectDir,
       web: this.#webDir ? 'served' : 'headless',
     });
     return { port: this.#port, host: this.#host };
+  }
+
+  /**
+   * Bind, and step forward if something already holds the port.
+   *
+   * A reserved port is a reservation, not a guarantee: anything on the machine
+   * may be sitting on it. Failing outright would strand a project whose number
+   * was claimed by an unrelated process months ago. An explicit `--port` is not
+   * stepped over — the user naming a port means that port or an error.
+   */
+  async #listen(http: Server): Promise<number> {
+    const first = this.#port;
+    for (let port = first; port < first + PORT_SEARCH_SPAN; port++) {
+      try {
+        await new Promise<void>((res, rej) => {
+          const onError = (err: Error): void => rej(err);
+          http.once('error', onError);
+          http.listen(port, this.#host, () => {
+            http.removeListener('error', onError);
+            res();
+          });
+        });
+        return port;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== 'EADDRINUSE' || this.#portExplicit) throw err;
+      }
+    }
+    throw new Error(
+      `no free port in ${first}..${first + PORT_SEARCH_SPAN - 1} for ${this.#runtime.projectDir}`,
+    );
   }
 
   /**

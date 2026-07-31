@@ -1,19 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSnapshot, StatusSnapshot, TaskSpec } from '@pied/shared';
+import type { ProjectView } from '../src/fleet.js';
 import {
   actionFor,
   buildRows,
   canInterrupt,
   clampScroll,
+  fleetSummary,
   geometry,
   initialCursor,
   keepCursor,
   moveCursor,
   pinnedFor,
+  railRows,
   visibleSlice,
   wrap,
 } from '../src/model.js';
 import { EMPTY_DRAFT, applyKey } from '../src/input.js';
+import { detectTheme } from '../src/theme.js';
+import { resolveTheme } from '../src/settings.js';
 
 function spec(taskId: string, title = taskId): TaskSpec {
   return { taskId, title, instruction: `do ${taskId}`, provider: 'claude' };
@@ -32,40 +37,60 @@ function agent(id: string, over: Partial<AgentSnapshot> = {}): AgentSnapshot {
   };
 }
 
-function snap(over: Partial<StatusSnapshot> = {}): StatusSnapshot {
-  return { agents: [], plans: [], approvals: [], capacity: null, ...over };
+function project(name: string, snap: Partial<StatusSnapshot> = {}, over: Partial<ProjectView> = {}): ProjectView {
+  return {
+    entry: { dir: `D:/w/${name}`, name, port: 4517, lastSeen: '2026-07-31T00:00:00Z' },
+    status: 'connected',
+    detail: undefined,
+    snapshot: { agents: [], plans: [], approvals: [], capacity: null, ...snap },
+    events: [],
+    collapsed: false,
+    ...over,
+  };
 }
 
+const APPROVAL = {
+  approvalId: 'ap1',
+  pluginId: 'slack',
+  title: 'post',
+  detail: 'd',
+  requestedAt: 'now',
+};
+
 describe('rows and selection', () => {
-  it('puts outbound approvals above plans above agents', () => {
-    const rows = buildRows(
-      snap({
-        agents: [agent('a1')],
+  it('pools every project\u2019s gates above every project\u2019s agents', () => {
+    const rows = buildRows([
+      project('alpha', { agents: [agent('a1')], approvals: [APPROVAL] }),
+      project('beta', {
+        agents: [agent('b1')],
         plans: [{ planId: 'pl1', origin: 'cli', tasks: [spec('t1')], status: 'proposed' }],
-        approvals: [
-          {
-            approvalId: 'ap1',
-            pluginId: 'slack',
-            title: 'post',
-            detail: 'd',
-            requestedAt: 'now',
-          },
-        ],
       }),
-    );
-    expect(rows.map((r) => r.kind)).toEqual(['approval', 'plan', 'agent']);
+    ]);
+    expect(rows.map((r) => r.kind)).toEqual([
+      'approval',
+      'plan',
+      'project',
+      'agent',
+      'project',
+      'agent',
+    ]);
   });
 
   it('leaves out plans that are no longer proposed', () => {
-    const rows = buildRows(
-      snap({ plans: [{ planId: 'pl1', origin: 'cli', tasks: [], status: 'approved' }] }),
-    );
-    expect(rows).toEqual([]);
+    const rows = buildRows([
+      project('alpha', { plans: [{ planId: 'pl1', origin: 'cli', tasks: [], status: 'approved' }] }),
+    ]);
+    expect(rows.map((r) => r.kind)).toEqual(['project']);
+  });
+
+  it('hides a collapsed project\u2019s agents but keeps its header', () => {
+    const rows = buildRows([project('alpha', { agents: [agent('a1')] }, { collapsed: true })]);
+    expect(rows.map((r) => r.kind)).toEqual(['project']);
   });
 
   it('follows the web rule for agents: a question, then a pending publish, then the first', () => {
-    const rows = buildRows(
-      snap({
+    const rows = buildRows([
+      project('alpha', {
         agents: [
           agent('idle'),
           agent('ready', { state: 'AWAITING_APPROVAL' }),
@@ -75,38 +100,46 @@ describe('rows and selection', () => {
           }),
         ],
       }),
-    );
-    expect(initialCursor(rows)).toBe('agent:asked');
+    ]);
+    expect(initialCursor(rows)).toBe('agent:D:/w/alpha:asked');
   });
 
   it('starts on a gate when there is one, because nothing moves until it is answered', () => {
-    const rows = buildRows(
-      snap({
-        agents: [agent('asked', { pending: [{ requestId: 'r', kind: 'ask', text: 'q' }] })],
+    const rows = buildRows([
+      project('alpha', { agents: [agent('asked', { pending: [{ requestId: 'r', kind: 'ask', text: 'q' }] })] }),
+      project('beta', {
         plans: [{ planId: 'pl1', origin: 'mcp', tasks: [spec('t')], status: 'proposed' }],
       }),
-    );
-    expect(initialCursor(rows)).toBe('plan:pl1');
+    ]);
+    expect(initialCursor(rows)).toBe('plan:D:/w/beta:pl1');
   });
 
   it('keeps the cursor where the user put it and only re-picks when the row is gone', () => {
-    const rows = buildRows(snap({ agents: [agent('a'), agent('b')] }));
-    expect(keepCursor(rows, 'agent:b')).toBe('agent:b');
-    expect(keepCursor(rows, 'agent:gone')).toBe('agent:a');
+    const rows = buildRows([project('alpha', { agents: [agent('a'), agent('b')] })]);
+    expect(keepCursor(rows, 'agent:D:/w/alpha:b')).toBe('agent:D:/w/alpha:b');
+    expect(keepCursor(rows, 'agent:D:/w/alpha:gone')).toBe('agent:D:/w/alpha:a');
   });
 
-  it('does not wrap around at either end', () => {
-    const rows = buildRows(snap({ agents: [agent('a'), agent('b')] }));
-    expect(moveCursor(rows, 'agent:a', -1)).toBe('agent:a');
-    expect(moveCursor(rows, 'agent:b', 1)).toBe('agent:b');
-    expect(moveCursor(rows, 'agent:a', 1)).toBe('agent:b');
+  it('moves through project headers and agents alike, without wrapping', () => {
+    const rows = buildRows([project('alpha', { agents: [agent('a')] }), project('beta')]);
+    const keys = railRows(rows).map((r) => r.key);
+    expect(moveCursor(rows, keys[0], -1)).toBe(keys[0]);
+    expect(moveCursor(rows, keys[0], 1)).toBe(keys[1]);
+    expect(moveCursor(rows, keys[2], 1)).toBe(keys[2]);
   });
 });
 
 describe('what enter does', () => {
+  it('starts a project that is not answering, and folds one that is', () => {
+    const off = buildRows([project('alpha', {}, { status: 'offline' })]);
+    expect(actionFor(off[0])).toEqual({ kind: 'connect', dir: 'D:/w/alpha' });
+    const on = buildRows([project('alpha')]);
+    expect(actionFor(on[0])).toEqual({ kind: 'collapse', dir: 'D:/w/alpha' });
+  });
+
   it('answers a question before anything else the agent is waiting on', () => {
-    const rows = buildRows(
-      snap({
+    const rows = buildRows([
+      project('alpha', {
         agents: [
           agent('a', {
             state: 'AWAITING_APPROVAL',
@@ -115,34 +148,45 @@ describe('what enter does', () => {
           }),
         ],
       }),
-    );
-    expect(actionFor(rows[0])).toMatchObject({ kind: 'answer', requestId: 'r1' });
+    ]);
+    expect(actionFor(rows[1])).toMatchObject({ kind: 'answer', requestId: 'r1' });
   });
 
   it('offers the publish gate only in AWAITING_APPROVAL', () => {
-    const ready = buildRows(snap({ agents: [agent('a', { state: 'AWAITING_APPROVAL' })] }));
-    expect(actionFor(ready[0])).toMatchObject({ kind: 'publish', agentId: 'a' });
-    const running = buildRows(snap({ agents: [agent('a')] }));
-    expect(actionFor(running[0])).toEqual({ kind: 'none' });
+    const ready = buildRows([project('alpha', { agents: [agent('a', { state: 'AWAITING_APPROVAL' })] })]);
+    expect(actionFor(ready[1])).toMatchObject({ kind: 'publish', agentId: 'a' });
+    const running = buildRows([project('alpha', { agents: [agent('a')] })]);
+    expect(actionFor(running[1])).toEqual({ kind: 'none' });
   });
 
   it('treats a permission request as a decision, not a question', () => {
-    const rows = buildRows(
-      snap({
-        agents: [
-          agent('a', { pending: [{ requestId: 'r1', kind: 'approve', text: 'Bash rm -rf' }] }),
-        ],
+    const rows = buildRows([
+      project('alpha', {
+        agents: [agent('a', { pending: [{ requestId: 'r1', kind: 'approve', text: 'Bash rm -rf' }] })],
       }),
-    );
-    expect(actionFor(rows[0])).toMatchObject({ kind: 'toolDecision' });
+    ]);
+    expect(actionFor(rows[1])).toMatchObject({ kind: 'toolDecision' });
   });
 
   it('only interrupts something that is running', () => {
-    const running = buildRows(snap({ agents: [agent('a')] }));
-    const blocked = buildRows(snap({ agents: [agent('a', { state: 'BLOCKED_ON_USER' })] }));
-    expect(canInterrupt(running[0])).toBe(true);
-    expect(canInterrupt(blocked[0])).toBe(false);
-    expect(canInterrupt(undefined)).toBe(false);
+    const running = buildRows([project('alpha', { agents: [agent('a')] })]);
+    const blocked = buildRows([project('alpha', { agents: [agent('a', { state: 'BLOCKED_ON_USER' })] })]);
+    expect(canInterrupt(running[1])).toBe(true);
+    expect(canInterrupt(blocked[1])).toBe(false);
+    expect(canInterrupt(running[0])).toBe(false); // the project header
+  });
+});
+
+describe('the header summary', () => {
+  it('counts only what is connected, and says how much wants a person', () => {
+    const summary = fleetSummary([
+      project('alpha', {
+        agents: [agent('a', { state: 'AWAITING_APPROVAL' }), agent('b')],
+        approvals: [APPROVAL],
+      }),
+      project('beta', { agents: [agent('c')] }, { status: 'offline' }),
+    ]);
+    expect(summary).toBe('1/2 projects · 2 agents · 2 waiting');
   });
 });
 
@@ -197,7 +241,6 @@ describe('the pinned block', () => {
   });
 
   it('explains an orphan instead of leaving the pane blank, whatever kind it is', () => {
-    // Orphaning is about a dead session, so the orchestrator can hit it too.
     expect(pinnedFor(agent('a', { state: 'ORPHANED' }))).toMatchObject({ kind: 'notice' });
     expect(pinnedFor(agent('a', { kind: 'orchestrator', state: 'ORPHANED' }))).toMatchObject({
       kind: 'notice',
@@ -245,5 +288,21 @@ describe('the input line', () => {
     for (const key of [{ tab: true }, { upArrow: true }, { downArrow: true }]) {
       expect(applyKey(EMPTY_DRAFT, '', key)).toEqual({ kind: 'ignore' });
     }
+  });
+});
+
+describe('theme resolution', () => {
+  it('guesses toward dark, because a wrong light guess is unreadable', () => {
+    expect(detectTheme({})).toBe('dark');
+    expect(detectTheme({ COLORFGBG: 'nonsense' })).toBe('dark');
+    expect(detectTheme({ COLORFGBG: '15;0' })).toBe('dark');
+    expect(detectTheme({ COLORFGBG: '0;15' })).toBe('light');
+    expect(detectTheme({ COLORFGBG: '0;7' })).toBe('light');
+  });
+
+  it('lets the environment override a stored choice, for checking the other one once', () => {
+    expect(resolveTheme({ theme: 'dark' }, { PIED_TUI_THEME: 'light' })).toBe('light');
+    expect(resolveTheme({ theme: 'light' }, {})).toBe('light');
+    expect(resolveTheme({ theme: 'auto' }, { COLORFGBG: '0;15' })).toBe('light');
   });
 });

@@ -67,7 +67,16 @@ export {
   eventLogFile,
   piedHome,
   pluginSearchDirs,
+  projectsFile,
 } from './paths.js';
+export {
+  findProject,
+  forgetProject,
+  listProjects,
+  registerProject,
+  resolvePort,
+  type ProjectEntry,
+} from './projects.js';
 export { schemaFor, type SchemaName } from './schema/index.js';
 export { Daemon, ensureToken, tokenPath, type DaemonOptions } from './daemon.js';
 export { createRuntime, type Runtime, type RuntimeOptions } from './runtime.js';

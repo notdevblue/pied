@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import type { DoctorReport } from '@pied/plugin-api';
-import type { DaemonClient } from '@pied/cli/client';
-import { useDaemon } from './daemon.js';
+import type { ProjectEntry } from '@pied/core';
+import { type ClientFactory, useFleet } from './fleet.js';
 import {
   type Row,
   actionFor,
@@ -12,18 +12,24 @@ import {
   detailLayout,
   gateRows,
   geometry,
+  initialCursor,
   keepCursor,
   moveCursor,
   pinnedFor,
 } from './model.js';
 import { Detail, GateStrip, Header, Rail, TabStrip } from './panes.js';
+import { Composer, type ComposerState, composerKey } from './composer.js';
 import { Confirm, Pager, SystemPanel, type ConfirmState, type PluginRow } from './overlays.js';
 import { EMPTY_DRAFT, InputLine, applyKey, type Draft } from './input.js';
+import { PaletteContext } from './palette.js';
+import { PALETTES, type ThemeName } from './theme.js';
+import { type TuiSettings, saveSettings } from './settings.js';
 
-type Mode = 'nav' | 'plan' | 'answer';
+type Mode = 'nav' | 'answer';
 
 type Overlay =
   | { kind: 'none' }
+  | { kind: 'compose'; state: ComposerState }
   | { kind: 'confirm'; state: ConfirmState }
   | { kind: 'pager'; title: string; lines: readonly string[]; scroll: number }
   | {
@@ -45,40 +51,57 @@ function useTerminalSize(): { cols: number; rows: number } {
   return size;
 }
 
-export function App({ client, url }: { client: DaemonClient; url: string }) {
+export function App({
+  entries,
+  startDir,
+  theme: initialTheme,
+  settings,
+  createClient,
+}: {
+  entries: readonly ProjectEntry[];
+  startDir: string;
+  theme: ThemeName;
+  settings: TuiSettings;
+  /** Test seam — see `ClientFactory`. Production passes nothing. */
+  createClient?: ClientFactory;
+}) {
   const { exit } = useApp();
-  const { connected, snapshot, events, execute } = useDaemon(client);
+  const fleet = useFleet(entries, startDir, createClient);
   const { cols, rows } = useTerminalSize();
 
+  const [theme, setTheme] = useState<ThemeName>(initialTheme);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
+  // Whether the person has expressed a preference yet. Until they have, the
+  // auto-follow rule keeps applying — the first rows to arrive are one project
+  // header with nothing under it, and treating that as a choice would pin the
+  // cursor there and leave the gates that show up a moment later unselected.
+  const [touched, setTouched] = useState(false);
   const [mode, setMode] = useState<Mode>('nav');
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
-  const [answerTo, setAnswerTo] = useState<{ agentId: string; requestId: string } | undefined>(
-    undefined,
-  );
+  const [answerTo, setAnswerTo] = useState<
+    { dir: string; agentId: string; requestId: string } | undefined
+  >(undefined);
   const [scroll, setScroll] = useState(0);
   const [overlay, setOverlay] = useState<Overlay>({ kind: 'none' });
   const [error, setError] = useState<string | undefined>(undefined);
   const [tick, setTick] = useState(0);
 
-  const allRows = useMemo(() => buildRows(snapshot), [snapshot]);
-  const geo = useMemo(
-    () => geometry(cols, rows, gateRows(allRows).length),
-    [cols, rows, allRows],
-  );
+  const projects = fleet.projects;
+  const allRows = useMemo(() => buildRows(projects), [projects]);
+  const geo = useMemo(() => geometry(cols, rows, gateRows(allRows).length), [cols, rows, allRows]);
 
-  // Keep the selection where the user left it; only re-pick when it is gone.
   useEffect(() => {
-    setCursor((c) => keepCursor(allRows, c));
-  }, [allRows]);
+    setCursor((c) => (touched ? keepCursor(allRows, c) : initialCursor(allRows)));
+  }, [allRows, touched]);
 
   const row: Row | undefined = allRows.find((r) => r.key === cursor);
   const layout = useMemo(
-    () => (row?.kind === 'agent' ? detailLayout(row.agent, events, geo) : undefined),
-    [row, events, geo],
+    () =>
+      row?.kind === 'agent' ? detailLayout(row.agent, row.project.events, geo) : undefined,
+    [row, geo],
   );
 
-  const busy = snapshot.agents.some((a) => a.state === 'RUNNING');
+  const busy = projects.some((p) => p.snapshot.agents.some((a) => a.state === 'RUNNING'));
   useEffect(() => {
     if (!busy) return;
     const t = setInterval(() => setTick((n) => n + 1), 120);
@@ -89,24 +112,51 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
     setError(undefined);
     void fn().catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   };
+  const exec = (dir: string, command: Parameters<typeof fleet.execute>[1]): void =>
+    run(() => fleet.execute(dir, command));
 
   const close = (): void => setOverlay({ kind: 'none' });
 
-  const openDiff = (agentId: string): void =>
+  const openDiff = (dir: string, agentId: string): void =>
     run(async () => {
-      const r = await execute({ type: 'query.diff', agentId });
+      const r = await fleet.execute(dir, { type: 'query.diff', agentId });
       setOverlay({ kind: 'pager', title: `diff · ${agentId}`, lines: r.diff.split('\n'), scroll: 0 });
     });
 
-  const openSystem = (): void => {
+  const openSystem = (dir: string): void => {
     setOverlay({ kind: 'system', plugins: undefined, doctor: undefined });
     run(async () => {
       const [p, d] = await Promise.all([
-        execute({ type: 'plugin.list' }),
-        execute({ type: 'doctor.run' }),
+        fleet.execute(dir, { type: 'plugin.list' }),
+        fleet.execute(dir, { type: 'doctor.run' }),
       ]);
       setOverlay({ kind: 'system', plugins: [...p.plugins], doctor: d });
     });
+  };
+
+  const openComposer = (): void =>
+    setOverlay({
+      kind: 'compose',
+      state: {
+        // Start on whatever the cursor is already looking at — usually the
+        // project you have a question about is the one you want work in.
+        projectDir: row?.project.entry.dir ?? startDir,
+        draft: EMPTY_DRAFT,
+        model: '',
+        field: 'request',
+      },
+    });
+
+  const cycleTheme = (): void => {
+    const next: ThemeName = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    // Persisted, because a theme you have to re-pick every launch is not a
+    // setting. `auto` is only a starting guess, and choosing ends the guessing.
+    try {
+      saveSettings({ ...settings, theme: next });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   /**
@@ -116,14 +166,23 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
    * publish, send, or discard. That is the same reason the MCP surface has no
    * approval tool at all — the gate is supposed to cost a deliberate act.
    */
-  const confirm = (title: string, lines: readonly string[], choices: ConfirmState['choices']): void =>
-    setOverlay({ kind: 'confirm', state: { title, lines, choices, focus: 0 } });
+  const confirm = (
+    title: string,
+    lines: readonly string[],
+    choices: ConfirmState['choices'],
+  ): void => setOverlay({ kind: 'confirm', state: { title, lines, choices, focus: 0 } });
 
   const act = (): void => {
     const action = actionFor(row);
     switch (action.kind) {
+      case 'connect':
+        return fleet.connect(action.dir, true);
+
+      case 'collapse':
+        return fleet.toggleCollapse(action.dir);
+
       case 'answer':
-        setAnswerTo({ agentId: action.agentId, requestId: action.requestId });
+        setAnswerTo({ dir: action.dir, agentId: action.agentId, requestId: action.requestId });
         setDraft(EMPTY_DRAFT);
         setMode('answer');
         return;
@@ -135,14 +194,12 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
             label: 'deny',
             run: () => {
               close();
-              run(() =>
-                execute({
-                  type: 'agent.respondTool',
-                  agentId: action.agentId,
-                  requestId: action.requestId,
-                  decision: 'deny',
-                }),
-              );
+              exec(action.dir, {
+                type: 'agent.respondTool',
+                agentId: action.agentId,
+                requestId: action.requestId,
+                decision: 'deny',
+              });
             },
           },
           {
@@ -150,23 +207,22 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
             danger: true,
             run: () => {
               close();
-              run(() =>
-                execute({
-                  type: 'agent.respondTool',
-                  agentId: action.agentId,
-                  requestId: action.requestId,
-                  decision: 'approve',
-                }),
-              );
+              exec(action.dir, {
+                type: 'agent.respondTool',
+                agentId: action.agentId,
+                requestId: action.requestId,
+                decision: 'approve',
+              });
             },
           },
         ]);
         return;
 
       case 'publish': {
-        const agent = snapshot.agents.find((a) => a.agentId === action.agentId);
+        const project = projects.find((p) => p.entry.dir === action.dir);
+        const agent = project?.snapshot.agents.find((a) => a.agentId === action.agentId);
         confirm(
-          `Publish ${action.agentId}?`,
+          `Publish ${action.agentId} in ${project?.entry.name ?? action.dir}?`,
           [
             `${agent?.changedFiles.length ?? 0} file(s) changed:`,
             ...(agent?.changedFiles ?? []).map((f) => `  ${f}`),
@@ -180,7 +236,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
               label: 'view diff',
               run: () => {
                 close();
-                openDiff(action.agentId);
+                openDiff(action.dir, action.agentId);
               },
             },
             {
@@ -188,7 +244,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
               danger: true,
               run: () => {
                 close();
-                run(() => execute({ type: 'publish.approve', agentId: action.agentId }));
+                exec(action.dir, { type: 'publish.approve', agentId: action.agentId });
               },
             },
           ],
@@ -197,9 +253,10 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
       }
 
       case 'plan': {
-        const plan = snapshot.plans.find((p) => p.planId === action.planId);
+        const project = projects.find((p) => p.entry.dir === action.dir);
+        const plan = project?.snapshot.plans.find((p) => p.planId === action.planId);
         confirm(
-          `Approve ${plan?.tasks.length ?? 0} task(s)?`,
+          `Approve ${plan?.tasks.length ?? 0} task(s) in ${project?.entry.name ?? action.dir}?`,
           [
             ...(plan?.tasks ?? []).map((t) => `  • ${t.title}  [${t.provider}]`),
             '',
@@ -212,7 +269,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
               label: 'reject',
               run: () => {
                 close();
-                run(() => execute({ type: 'plan.reject', planId: action.planId }));
+                exec(action.dir, { type: 'plan.reject', planId: action.planId });
               },
             },
             {
@@ -220,7 +277,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
               danger: true,
               run: () => {
                 close();
-                run(() => execute({ type: 'plan.approve', planId: action.planId }));
+                exec(action.dir, { type: 'plan.approve', planId: action.planId });
               },
             },
           ],
@@ -229,12 +286,15 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
       }
 
       case 'outbound': {
-        const a = snapshot.approvals.find((x) => x.approvalId === action.approvalId);
+        const project = projects.find((p) => p.entry.dir === action.dir);
+        const a = project?.snapshot.approvals.find((x) => x.approvalId === action.approvalId);
         confirm(
           a?.title ?? 'Outbound action',
           [
             a?.detail ?? '',
-            ...(a?.outboundTo ? ['', `This sends to ${a.outboundTo}. Nothing has been sent yet.`] : []),
+            ...(a?.outboundTo
+              ? ['', `This sends to ${a.outboundTo}. Nothing has been sent yet.`]
+              : []),
           ],
           [
             { label: 'cancel', run: close },
@@ -242,13 +302,11 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
               label: 'deny',
               run: () => {
                 close();
-                run(() =>
-                  execute({
-                    type: 'approval.resolve',
-                    approvalId: action.approvalId,
-                    decision: 'deny',
-                  }),
-                );
+                exec(action.dir, {
+                  type: 'approval.resolve',
+                  approvalId: action.approvalId,
+                  decision: 'deny',
+                });
               },
             },
             {
@@ -256,13 +314,11 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
               danger: true,
               run: () => {
                 close();
-                run(() =>
-                  execute({
-                    type: 'approval.resolve',
-                    approvalId: action.approvalId,
-                    decision: 'approve',
-                  }),
-                );
+                exec(action.dir, {
+                  type: 'approval.resolve',
+                  approvalId: action.approvalId,
+                  decision: 'approve',
+                });
               },
             },
           ],
@@ -277,6 +333,19 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
 
   useInput((input, key) => {
     // --- overlays own the keyboard while they are up ------------------------
+    if (overlay.kind === 'compose') {
+      const ev = composerKey(overlay.state, input, key, projects);
+      if (ev.kind === 'ignore') return;
+      if (ev.kind === 'cancel') return close();
+      if (ev.kind === 'state') return setOverlay({ ...overlay, state: ev.state });
+      close();
+      return exec(ev.projectDir, {
+        type: 'plan.request',
+        request: ev.request,
+        ...(ev.model.length === 0 ? {} : { model: ev.model }),
+      });
+    }
+
     if (overlay.kind === 'confirm') {
       const { state } = overlay;
       if (key.escape) return close();
@@ -309,60 +378,50 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
 
     if (overlay.kind === 'system') {
       if (key.escape || input === 'q') return close();
-      if (input === 'r') return openSystem();
+      if (input === 'r' && row) return openSystem(row.project.entry.dir);
       return;
     }
 
-    // --- text modes ---------------------------------------------------------
-    if (mode !== 'nav') {
+    // --- answering ----------------------------------------------------------
+    if (mode === 'answer') {
       const edit = applyKey(draft, input, key);
       if (edit.kind === 'draft') return setDraft(edit.draft);
       if (edit.kind === 'ignore') return;
-      if (edit.kind === 'cancel') {
-        setDraft(EMPTY_DRAFT);
-        setMode('nav');
-        return;
-      }
-      const value = edit.value;
       setDraft(EMPTY_DRAFT);
       setMode('nav');
-      if (mode === 'plan') return run(() => execute({ type: 'plan.request', request: value }));
-      if (answerTo) {
-        const target = answerTo;
-        return run(() =>
-          execute({
-            type: 'agent.answer',
-            agentId: target.agentId,
-            requestId: target.requestId,
-            text: value,
-          }),
-        );
-      }
-      return;
+      if (edit.kind === 'cancel' || !answerTo) return;
+      const target = answerTo;
+      return exec(target.dir, {
+        type: 'agent.answer',
+        agentId: target.agentId,
+        requestId: target.requestId,
+        text: edit.value,
+      });
     }
 
     // --- nav ----------------------------------------------------------------
     if (input === 'q') return exit();
-    if (input === '/') {
-      setDraft(EMPTY_DRAFT);
-      return setMode('plan');
-    }
-    if (input === 's') return openSystem();
+    if (input === 'n' || input === '/') return openComposer();
+    if (input === 't') return cycleTheme();
+    if (input === 's' && row) return openSystem(row.project.entry.dir);
     // Functional updates: a held arrow key can deliver several events before
     // React re-renders, and reading `cursor` from this closure would make every
     // one of them move from the same place.
-    if (key.upArrow || key.leftArrow || input === 'k') {
+    if (key.upArrow || input === 'k') {
       setScroll(0);
+      setTouched(true);
       return setCursor((c) => moveCursor(allRows, c, -1));
     }
-    if (key.downArrow || key.rightArrow || input === 'j') {
+    if (key.downArrow || input === 'j') {
       setScroll(0);
+      setTouched(true);
       return setCursor((c) => moveCursor(allRows, c, 1));
     }
     if (key.return) return act();
 
     if (row?.kind === 'agent') {
       const a = row.agent;
+      const dir = row.project.entry.dir;
       const page = layout ? Math.max(1, layout.logHeight - 1) : 10;
       const total = layout?.lines.length ?? 0;
       const height = layout?.logHeight ?? 1;
@@ -370,7 +429,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
       if (key.pageDown) return setScroll((s) => clampScroll(total, height, s - page));
       if (input === 'g') return setScroll(clampScroll(total, height, total));
       if (input === 'G') return setScroll(0);
-      if (input === 'd') return openDiff(a.agentId);
+      if (input === 'd') return openDiff(dir, a.agentId);
       if (input === 'p' && a.state === 'AWAITING_APPROVAL') return act();
       if (input === 'X') {
         return confirm(
@@ -386,7 +445,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
               danger: true,
               run: () => {
                 close();
-                run(() => execute({ type: 'agent.discard', agentId: a.agentId }));
+                exec(dir, { type: 'agent.discard', agentId: a.agentId });
               },
             },
           ],
@@ -398,67 +457,86 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
         const choice = pinned.options[Number(input) - 1];
         const requestId = a.pending[0]?.requestId;
         if (choice !== undefined && requestId !== undefined) {
-          return run(() =>
-            execute({ type: 'agent.answer', agentId: a.agentId, requestId, text: choice }),
-          );
+          return exec(dir, {
+            type: 'agent.answer',
+            agentId: a.agentId,
+            requestId,
+            text: choice,
+          });
         }
       }
       // Only where it means something, so a habitual esc is not a stray command.
       if (key.escape && canInterrupt(row)) {
-        return run(() => execute({ type: 'agent.interrupt', agentId: a.agentId }));
+        return exec(dir, { type: 'agent.interrupt', agentId: a.agentId });
       }
     }
   });
 
-  // Named for what comes back. `ask` is the other direction in this UI — the
-  // question an agent is waiting on, three rows up.
-  const prefix =
-    mode === 'plan' ? 'plan>' : mode === 'answer' ? `answer ${answerTo?.agentId ?? ''}>` : '';
+  const palette = PALETTES[theme];
+  const multi = projects.length > 1;
 
   return (
-    <Box flexDirection="column" width={cols} height={rows}>
-      <Header snapshot={snapshot} connected={connected} url={url} />
-      <GateStrip rows={allRows} cursor={cursor} width={cols} />
+    <PaletteContext.Provider value={palette}>
+      <Box flexDirection="column" width={cols} height={rows}>
+        {overlay.kind === 'compose' ? (
+          <Composer state={overlay.state} projects={projects} geo={{ cols, rows }} />
+        ) : (
+          <>
+            <Header projects={projects} theme={theme} />
+            <GateStrip rows={allRows} cursor={cursor} width={cols} showProject={multi} />
 
-      {overlay.kind === 'confirm' ? (
-        <Box flexDirection="column" height={geo.body} alignItems="flex-start">
-          <Confirm state={overlay.state} width={cols} height={geo.body} />
-        </Box>
-      ) : overlay.kind === 'pager' ? (
-        <Pager
-          title={overlay.title}
-          lines={overlay.lines}
-          width={cols}
-          height={geo.body}
-          scroll={overlay.scroll}
-        />
-      ) : overlay.kind === 'system' ? (
-        <SystemPanel
-          plugins={overlay.plugins}
-          doctor={overlay.doctor}
-          width={cols}
-          height={geo.body}
-        />
-      ) : geo.rail === 0 ? (
-        <Box flexDirection="column" height={geo.body + 1}>
-          <TabStrip rows={allRows} cursor={cursor} width={cols} />
-          <Detail row={row} layout={layout} geo={geo} scroll={scroll} />
-        </Box>
-      ) : (
-        <Box height={geo.body}>
-          <Rail rows={allRows} cursor={cursor} width={geo.rail} height={geo.body} tick={tick} />
-          <Divider height={geo.body} />
-          <Detail row={row} layout={layout} geo={geo} scroll={scroll} />
-        </Box>
-      )}
+            {overlay.kind === 'confirm' ? (
+              <Box flexDirection="column" height={geo.body} alignItems="flex-start">
+                <Confirm state={overlay.state} width={cols} height={geo.body} />
+              </Box>
+            ) : overlay.kind === 'pager' ? (
+              <Pager
+                title={overlay.title}
+                lines={overlay.lines}
+                width={cols}
+                height={geo.body}
+                scroll={overlay.scroll}
+              />
+            ) : overlay.kind === 'system' ? (
+              <SystemPanel
+                plugins={overlay.plugins}
+                doctor={overlay.doctor}
+                width={cols}
+                height={geo.body}
+              />
+            ) : geo.rail === 0 ? (
+              <Box flexDirection="column" height={geo.body + 1}>
+                <TabStrip rows={allRows} cursor={cursor} width={cols} />
+                <Detail row={row} layout={layout} geo={geo} scroll={scroll} />
+              </Box>
+            ) : (
+              <Box height={geo.body}>
+                <Rail
+                  rows={allRows}
+                  cursor={cursor}
+                  width={geo.rail}
+                  height={geo.body}
+                  tick={tick}
+                />
+                <Divider height={geo.body} />
+                <Detail row={row} layout={layout} geo={geo} scroll={scroll} />
+              </Box>
+            )}
 
-      {mode === 'nav' ? (
-        <StatusLine error={error} connected={connected} row={row} overlay={overlay.kind} />
-      ) : (
-        <InputLine prefix={prefix} draft={draft} width={cols} />
-      )}
-      {geo.showHints && <Hints mode={mode} row={row} overlay={overlay.kind} />}
-    </Box>
+            {mode === 'nav' ? (
+              <StatusLine error={error} row={row} overlay={overlay.kind} />
+            ) : (
+              <InputLine
+                prefix={`answer ${answerTo?.agentId ?? ''}>`}
+                draft={draft}
+                width={cols}
+              />
+            )}
+            {geo.showHints && <Hints mode={mode} row={row} overlay={overlay.kind} />}
+          </>
+        )}
+      </Box>
+    </PaletteContext.Provider>
   );
 }
 
@@ -467,9 +545,7 @@ function Divider({ height }: { height: number }) {
   return (
     <Box flexDirection="column" width={1}>
       {Array.from({ length: height }, (_, i) => (
-        <Text key={i} dimColor>
-          │
-        </Text>
+        <Text key={i}>│</Text>
       ))}
     </Box>
   );
@@ -477,24 +553,22 @@ function Divider({ height }: { height: number }) {
 
 function StatusLine({
   error,
-  connected,
   row,
   overlay,
 }: {
   error: string | undefined;
-  connected: boolean;
   row: Row | undefined;
   overlay: Overlay['kind'];
 }) {
-  if (!connected) {
-    return <Text color="red">the daemon went away — restart it and reopen: pied tui</Text>;
-  }
-  if (error) return <Text color="red">{error}</Text>;
+  if (error) return <Text color={PALETTES.dark.danger}>{error}</Text>;
   // An overlay states its own keys; repeating the nav hint under it is a lie.
   if (overlay !== 'none') return <Text> </Text>;
   const action = actionFor(row);
+  const disconnected =
+    row !== undefined && row.project.status !== 'connected' && row.kind !== 'project';
+  if (disconnected) return <Text>{`${row.project.entry.name} is not connected`}</Text>;
   return (
-    <Text dimColor wrap="truncate">
+    <Text wrap="truncate">
       {action.kind === 'none' ? 'nav' : `nav — enter: ${describe(action.kind)}`}
     </Text>
   );
@@ -502,6 +576,10 @@ function StatusLine({
 
 function describe(kind: string): string {
   switch (kind) {
+    case 'connect':
+      return "start this project's daemon";
+    case 'collapse':
+      return 'collapse or expand this project';
     case 'answer':
       return 'answer the question';
     case 'toolDecision':
@@ -527,17 +605,21 @@ function Hints({
   overlay: Overlay['kind'];
 }) {
   if (overlay !== 'none') return null;
-  if (mode !== 'nav') return <Text dimColor>[esc] cancel   [enter] send</Text>;
-  const agent = row?.kind === 'agent';
-  // One line, always. A hint that wraps costs a row the layout already spent.
+  if (mode !== 'nav') return <Text>[esc] cancel   [enter] send</Text>;
+  const agent = row?.kind === 'agent' ? row.agent : undefined;
+  // One line, always. A hint that wraps costs a row the layout already spent,
+  // and a key listed where it does nothing is worse than one not listed.
   return (
-    <Text dimColor wrap="truncate">
+    <Text wrap="truncate">
       {[
         '[↑↓] select',
         '[enter] act',
-        '[/] plan',
-        ...(agent ? ['[d] diff', '[p] publish', '[X] discard'] : []),
+        '[n] new plan',
+        ...(agent ? ['[d] diff'] : []),
+        ...(agent?.state === 'AWAITING_APPROVAL' ? ['[p] publish'] : []),
+        ...(agent ? ['[X] discard'] : []),
         ...(canInterrupt(row) ? ['[esc] interrupt'] : []),
+        '[t] theme',
         '[s] system',
         '[q] quit',
       ].join('  ')}

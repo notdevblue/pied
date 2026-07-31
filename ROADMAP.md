@@ -68,9 +68,14 @@ type-check, so the browser is the only place some faults appear.
 
 `pied tui` has the same shape of gap and one more: it refuses to start without a
 TTY, on purpose, so nothing that runs it in a pipe can confirm it. Its layout is
-covered by render tests that assert on the frame — which is how the pinned block
-overflowing its pane by one row was found — but key repeat, resize, and how the
-colours land on a real terminal need a person at one.
+covered by render tests that assert on the frame at four sizes — which is how the
+pinned block overflowing its pane by one row was found — but key repeat, resize,
+and how the colours land on a real terminal need a person at one.
+
+The contrast work is honest about its limit: a 7:1 ratio cannot be computed
+without knowing the terminal's background, so the palettes are measured against
+a worst-case background per theme (#262626 dark, #ffffff light) and the tests
+assert only what is checkable — that no frame contains SGR 2.
 
 **Anything that decides what Pied is for.** Whether autonomy mode should ever
 default on, which model each provider should prefer, whether `p4` pool size 4 is
@@ -87,6 +92,12 @@ Small, real, and each one found by using the thing rather than reading it.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps
   its lease and the diff is readable, but the only exits are `pied discard` or
   finishing the work by hand.
+- **Nothing prunes the project registry.** `PIED_HOME/projects.json` grows by one
+  entry every time Pied is run somewhere new, and a deleted checkout keeps its
+  row and its reserved port. `forgetProject` exists; no command calls it.
+- **The TUI cannot start a project that has never been registered.** It lists
+  what the registry knows, so a new checkout has to be touched by any `pied`
+  command once before it appears.
 - **No global install story.** `./pied` is a committed launcher; there is no
   `npm i -g` path and no version check between a daemon and a CLI from a
   different build.

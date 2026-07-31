@@ -1,6 +1,7 @@
 import { Box, Text } from 'ink';
-import type { RenderedLine, StatusSnapshot } from '@pied/shared';
+import type { RenderedLine } from '@pied/shared';
 import { agentLabel } from '@pied/shared';
+import type { ProjectView } from './fleet.js';
 import {
   type DetailLayout,
   type Geometry,
@@ -8,41 +9,45 @@ import {
   type Row,
   agentRows,
   fit,
+  fleetSummary,
   gateRows,
+  railRows,
   visibleSlice,
   wrap,
 } from './model.js';
-import { CATEGORY_STYLE, SPINNER, STATE_LOOK, TONE_STYLE } from './theme.js';
+import { usePalette } from './palette.js';
+import { SPINNER, STATE_LOOK, categoryStyle, toneStyle } from './theme.js';
+
+/**
+ * The panes.
+ *
+ * Nothing here sets `dimColor`. Text a person reads is drawn in the terminal's
+ * own foreground; what recedes uses the measured grey from the palette. See
+ * `theme.ts` for why.
+ */
 
 export function Header({
-  snapshot,
-  connected,
-  url,
+  projects,
+  theme,
 }: {
-  snapshot: StatusSnapshot;
-  connected: boolean;
-  url: string;
+  projects: readonly ProjectView[];
+  theme: string;
 }) {
-  const c = snapshot.capacity;
+  const p = usePalette();
+  const live = projects.some((x) => x.status === 'connected');
   return (
     <Box>
       <Text bold>pied </Text>
-      <Text color={connected ? 'green' : 'red'}>{connected ? '●' : '○'} </Text>
-      <Text dimColor>{url}</Text>
-      {c && (
-        <Text dimColor>
-          {'  workspaces: '}
-          {c.total === null ? 'unbounded' : `${c.available ?? '?'} of ${c.total} free`}
-        </Text>
-      )}
+      <Text color={live ? p.ok : p.danger}>{live ? '●' : '○'} </Text>
+      <Text>{fleetSummary(projects)}</Text>
       <Box flexGrow={1} />
-      <Text dimColor>[s] system</Text>
+      <Text color={p.muted}>{`${theme} · [t] theme  [s] system`}</Text>
     </Box>
   );
 }
 
 /**
- * The gates.
+ * The gates, pooled across every project.
  *
  * Rendered separately from the rail so they stay prominent, but they share the
  * rail's cursor — see `buildRows`. Absent entirely when there is nothing
@@ -52,27 +57,31 @@ export function GateStrip({
   rows,
   cursor,
   width,
+  showProject,
 }: {
   rows: readonly Row[];
   cursor: string | undefined;
   width: number;
+  showProject: boolean;
 }) {
+  const p = usePalette();
   const gates = gateRows(rows);
   if (gates.length === 0) return null;
   return (
     <Box flexDirection="column">
-      <Text color="yellow" wrap="truncate">
+      <Text color={p.attention} wrap="truncate">
         {fit(`── waiting on you ${'─'.repeat(Math.max(0, width - 18))}`, width)}
       </Text>
       {gates.map((g) => {
         const on = g.key === cursor;
-        const label =
+        const where = showProject ? `${fit(g.project.entry.name, 10).padEnd(10)} ` : '';
+        const what =
           g.kind === 'plan'
             ? `plan    ${g.plan.tasks.length} task(s) from ${g.plan.origin}`
             : `${fit(g.approval.pluginId, 7).padEnd(7)} ${g.approval.title}`;
         return (
-          <Text key={g.key} color="yellow" bold={on} inverse={on} wrap="truncate">
-            {` ${on ? '▸' : ' '} ${fit(label, Math.max(1, width - 4))}`}
+          <Text key={g.key} color={p.attention} bold={on} inverse={on} wrap="truncate">
+            {` ${on ? '▸' : ' '} ${fit(where + what, Math.max(1, width - 4))}`}
           </Text>
         );
       })}
@@ -80,6 +89,7 @@ export function GateStrip({
   );
 }
 
+/** Agents grouped under the project they belong to. */
 export function Rail({
   rows,
   cursor,
@@ -93,31 +103,46 @@ export function Rail({
   height: number;
   tick: number;
 }) {
-  const agents = agentRows(rows);
-  const at = agents.findIndex((r) => r.key === cursor);
+  const p = usePalette();
+  const items = railRows(rows);
+  const at = items.findIndex((r) => r.key === cursor);
   // Keep the cursor on screen without scrolling for its own sake.
-  const start = Math.max(0, Math.min(agents.length - height, at - Math.floor(height / 2)));
-  const shown = agents.slice(Math.max(0, start), Math.max(0, start) + height);
+  const start = Math.max(0, Math.min(items.length - height, at - Math.floor(height / 2)));
+  const shown = items.slice(Math.max(0, start), Math.max(0, start) + height);
 
   return (
     <Box flexDirection="column" width={width}>
-      {agents.length === 0 && <Text dimColor> no agents yet</Text>}
+      {items.length === 0 && <Text color={p.muted}> no projects registered</Text>}
       {shown.map((r) => {
+        const on = r.key === cursor;
+        if (r.kind === 'project') {
+          const s = r.project.status;
+          const tag =
+            s === 'connected'
+              ? `:${r.project.entry.port}`
+              : s === 'connecting'
+                ? '…'
+                : s === 'failed'
+                  ? '(failed)'
+                  : '(off)';
+          const name = fit(r.project.entry.name, Math.max(1, width - tag.length - 2));
+          return (
+            <Text key={r.key} bold inverse={on} color={s === 'connected' ? undefined : p.muted}>
+              {`${name} ${tag}`.padEnd(width)}
+            </Text>
+          );
+        }
         const a = r.agent;
         const look = STATE_LOOK[a.state];
         const glyph = a.state === 'RUNNING' ? (SPINNER[tick % SPINNER.length] ?? '✱') : look.glyph;
-        const on = r.key === cursor;
-        const badge = a.pending.length > 0 ? ` ${a.pending.length}` : '';
         // The other two surfaces mark the orchestrator; a rail that did not
         // would make a planning session look like a worker.
         const kind = a.kind === 'orchestrator' ? 'plan ' : '';
-        const title = fit(
-          `${kind}${agentLabel(a.spec)}`,
-          Math.max(1, width - 4 - badge.length),
-        );
+        const badge = a.pending.length > 0 ? ` ${a.pending.length}` : '';
+        const title = fit(`${kind}${agentLabel(a.spec)}`, Math.max(1, width - 5 - badge.length));
         return (
-          <Text key={r.key} {...TONE_STYLE[look.tone]} inverse={on}>
-            {`${on ? '▸' : ' '}${glyph} ${title}${badge}`.padEnd(width)}
+          <Text key={r.key} {...toneStyle(p, look.tone)} inverse={on}>
+            {` ${on ? '▸' : ' '}${glyph} ${title}${badge}`.padEnd(width)}
           </Text>
         );
       })}
@@ -135,15 +160,17 @@ export function TabStrip({
   cursor: string | undefined;
   width: number;
 }) {
+  const p = usePalette();
   const agents = agentRows(rows);
   const at = agents.findIndex((r) => r.key === cursor);
   const current = agents[at];
-  if (!current) return <Text dimColor>no agents yet</Text>;
+  if (!current) return <Text color={p.muted}>no agent selected</Text>;
   const look = STATE_LOOK[current.agent.state];
   const kind = current.agent.kind === 'orchestrator' ? 'plan ' : '';
+  const where = `${current.project.entry.name}/`;
   return (
-    <Text {...TONE_STYLE[look.tone]} wrap="truncate">
-      {`◂ ${at + 1}/${agents.length} ${look.glyph} ${kind}${fit(agentLabel(current.agent.spec), Math.max(1, width - 12))} ▸`}
+    <Text {...toneStyle(p, look.tone)} wrap="truncate">
+      {`◂ ${at + 1}/${agents.length} ${look.glyph} ${where}${kind}${fit(agentLabel(current.agent.spec), Math.max(1, width - 16))} ▸`}
     </Text>
   );
 }
@@ -159,14 +186,16 @@ export function Detail({
   geo: Geometry;
   scroll: number;
 }) {
+  const p = usePalette();
   if (!row) {
     return (
       <Box flexDirection="column" width={geo.detail} paddingLeft={1}>
-        <Text dimColor>Nothing running. Press / and describe what needs doing,</Text>
-        <Text dimColor>or dispatch one directly: pied dispatch --task "..."</Text>
+        <Text>Nothing to show yet.</Text>
+        <Text color={p.muted}>Press n to describe work for the orchestrator to plan.</Text>
       </Box>
     );
   }
+  if (row.kind === 'project') return <ProjectDetail row={row} geo={geo} />;
   if (row.kind === 'plan') return <PlanDetail row={row} geo={geo} />;
   if (row.kind === 'approval') return <ApprovalDetail row={row} geo={geo} />;
   if (!layout) return null;
@@ -181,9 +210,10 @@ export function Detail({
   return (
     <Box flexDirection="column" width={geo.detail} paddingLeft={1}>
       <Text bold>{fit(agentLabel(a.spec), width)}</Text>
-      <Text dimColor>
+      <Text>
         {fit(
           [
+            row.project.entry.name,
             a.kind === 'orchestrator' ? 'orchestrator' : undefined,
             a.state,
             a.spec.provider,
@@ -195,12 +225,12 @@ export function Detail({
           width,
         )}
       </Text>
-      <Text dimColor>{'─'.repeat(Math.max(0, width))}</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
       <Box flexDirection="column" height={logHeight}>
         {visibleSlice(lines, shown, behind).map((l, i) => (
           <LogLine key={i} line={l} />
         ))}
-        {behind > 0 && <Text color="cyan">{`▼ ${behind} more below`}</Text>}
+        {behind > 0 && <Text color={p.accent}>{`▼ ${behind} more below`}</Text>}
       </Box>
       <PinnedBlock pinned={pinned} width={width} />
     </Box>
@@ -208,8 +238,9 @@ export function Detail({
 }
 
 function LogLine({ line }: { line: RenderedLine }) {
+  const p = usePalette();
   return (
-    <Text {...CATEGORY_STYLE[line.category]} wrap="truncate">
+    <Text {...categoryStyle(p, line.category)} wrap="truncate">
       {line.text}
     </Text>
   );
@@ -217,23 +248,23 @@ function LogLine({ line }: { line: RenderedLine }) {
 
 /** Draws exactly the lines `pinnedView` counted — no slicing of its own. */
 function PinnedBlock({ pinned, width }: { pinned: PinnedView; width: number }) {
+  const p = usePalette();
   if (pinned.height === 0) return null;
+  const colour = pinned.tone === 'accent' ? p.accent : p.attention;
 
   if (!pinned.bordered) {
     return (
       <Box flexDirection="column">
         {pinned.lines.map((l, i) => (
-          <Text key={i} dimColor>
-            {l}
-          </Text>
+          <Text key={i}>{l}</Text>
         ))}
       </Box>
     );
   }
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={pinned.colour} width={width}>
-      <Text color={pinned.colour} bold>
+    <Box flexDirection="column" borderStyle="round" borderColor={colour} width={width}>
+      <Text color={colour} bold>
         {fit(pinned.title, Math.max(1, width - 4))}
       </Text>
       {pinned.lines.map((l, i) => (
@@ -243,39 +274,78 @@ function PinnedBlock({ pinned, width }: { pinned: PinnedView; width: number }) {
   );
 }
 
+function ProjectDetail({ row, geo }: { row: Extract<Row, { kind: 'project' }>; geo: Geometry }) {
+  const p = usePalette();
+  const { entry, status, detail, snapshot } = row.project;
+  return (
+    <Box flexDirection="column" width={geo.detail} paddingLeft={1}>
+      <Text bold>{fit(entry.name, geo.detail - 1)}</Text>
+      <Text>{fit(entry.dir, geo.detail - 1)}</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, geo.detail - 1))}</Text>
+      {status === 'connected' ? (
+        <>
+          <Text>{`daemon on port ${entry.port} · ${snapshot.agents.length} agent(s)`}</Text>
+          {snapshot.capacity && (
+            <Text>
+              {`workspaces: ${
+                snapshot.capacity.total === null
+                  ? 'unbounded'
+                  : `${snapshot.capacity.available ?? '?'} of ${snapshot.capacity.total} free`
+              }`}
+            </Text>
+          )}
+          <Box flexGrow={1} />
+          <Text color={p.muted}>enter → collapse or expand this project.</Text>
+        </>
+      ) : (
+        <>
+          <Text>{`No daemon answering on port ${entry.port}.`}</Text>
+          {detail && <Text color={p.muted}>{fit(detail, geo.detail - 1)}</Text>}
+          <Box flexGrow={1} />
+          <Text color={p.attention}>enter → start this project&apos;s daemon.</Text>
+        </>
+      )}
+    </Box>
+  );
+}
+
 function PlanDetail({ row, geo }: { row: Extract<Row, { kind: 'plan' }>; geo: Geometry }) {
+  const p = usePalette();
   return (
     <Box flexDirection="column" width={geo.detail} paddingLeft={1}>
       <Text bold>{`${row.plan.tasks.length} task(s) proposed`}</Text>
-      <Text dimColor>{`${row.plan.planId} · from ${row.plan.origin}`}</Text>
-      <Text dimColor>{'─'.repeat(Math.max(0, geo.detail - 1))}</Text>
+      <Text>{`${row.project.entry.name} · ${row.plan.planId} · from ${row.plan.origin}`}</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, geo.detail - 1))}</Text>
       {row.plan.tasks.map((t) => (
         <Box key={t.taskId} flexDirection="column">
           <Text>{fit(`• ${t.title}  [${t.provider}]`, geo.detail - 1)}</Text>
-          <Text dimColor>{fit(`    ${t.instruction}`, geo.detail - 1)}</Text>
+          <Text color={p.muted}>{fit(`    ${t.instruction}`, geo.detail - 1)}</Text>
         </Box>
       ))}
       <Box flexGrow={1} />
-      <Text color="yellow">enter → approve or reject. Nothing is dispatched until you do.</Text>
+      <Text color={p.attention}>enter → approve or reject. Nothing is dispatched until you do.</Text>
     </Box>
   );
 }
 
 function ApprovalDetail({ row, geo }: { row: Extract<Row, { kind: 'approval' }>; geo: Geometry }) {
+  const p = usePalette();
   const a = row.approval;
   return (
     <Box flexDirection="column" width={geo.detail} paddingLeft={1}>
       <Text bold>{fit(a.title, geo.detail - 1)}</Text>
-      <Text dimColor>{`${a.pluginId} · requested ${a.requestedAt}`}</Text>
-      <Text dimColor>{'─'.repeat(Math.max(0, geo.detail - 1))}</Text>
+      <Text>{`${row.project.entry.name} · ${a.pluginId} · requested ${a.requestedAt}`}</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, geo.detail - 1))}</Text>
       {wrap(a.detail, geo.detail - 1).map((l, i) => (
         <Text key={i}>{l}</Text>
       ))}
       {a.outboundTo && (
-        <Text color="yellow">{fit(`This sends to ${a.outboundTo}. Nothing has been sent yet.`, geo.detail - 1)}</Text>
+        <Text color={p.attention}>
+          {fit(`This sends to ${a.outboundTo}. Nothing has been sent yet.`, geo.detail - 1)}
+        </Text>
       )}
       <Box flexGrow={1} />
-      <Text color="yellow">enter → decide.</Text>
+      <Text color={p.attention}>enter → decide.</Text>
     </Box>
   );
 }

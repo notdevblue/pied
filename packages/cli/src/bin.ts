@@ -13,11 +13,13 @@ import {
   createRuntime,
   daemonLogFile,
   loadConfig,
+  resolvePort,
   runStandaloneDoctor,
   schemaFor,
   type SchemaName,
 } from '@pied/core';
 import type { TaskSpec } from '@pied/shared';
+import { DEFAULT_PORT } from '@pied/shared';
 import { CliError, DaemonClient, type ClientOptions } from './client.js';
 import { emitError, emitJson, emitLine, renderDoctor, renderStatus } from './output.js';
 
@@ -126,7 +128,16 @@ async function main(argv: string[]): Promise<number> {
   const projectDir = process.cwd();
   const asJson = values['json'] === true;
   const { config } = loadConfig(projectDir);
-  const port = values['port'] ? Number.parseInt(String(values['port']), 10) : config.port;
+  // The registry, not the config default, decides where this project answers.
+  // Every project used to default to 4517, so the second one on a machine could
+  // only be reached by hand-editing its config — and a surface watching several
+  // at once had nowhere to look them up.
+  const explicitPort = values['port']
+    ? Number.parseInt(String(values['port']), 10)
+    : config.port === DEFAULT_PORT
+      ? undefined
+      : config.port;
+  const port = resolvePort(projectDir, explicitPort);
 
   // --- commands that never need a daemon -----------------------------------
 
@@ -205,6 +216,7 @@ async function main(argv: string[]): Promise<number> {
     const daemon = new Daemon({
       runtime,
       port,
+      portExplicit: explicitPort !== undefined,
       ...(dir === undefined ? {} : { webDir: dir }),
     });
     const { host, port: bound } = await daemon.start();
@@ -254,9 +266,9 @@ async function main(argv: string[]): Promise<number> {
       });
     }
     const mod = (await import(pathToFileURL(entry).href)) as {
-      runTui: (o: ClientOptions) => Promise<number>;
+      runTui: (o: { projectDir: string; port: number }) => Promise<number>;
     };
-    return await mod.runTui({ port, projectDir, autoStart: values['no-start'] !== true });
+    return await mod.runTui({ projectDir, port });
   }
 
   // --- everything below talks to the daemon --------------------------------
