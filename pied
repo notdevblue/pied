@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+# Run Pied from a clone without installing it: ./pied doctor
+#
+# Resolves relative to this script, not the caller's cwd, so it works from
+# anywhere: `cd ~/some-other-repo && /path/to/pied/pied status` targets
+# ~/some-other-repo, which is what you want — the CLI acts on the current
+# directory, this script only locates the build.
+set -e
+
+here=$(cd "$(dirname "$0")" && pwd)
+entry="$here/packages/cli/dist/bin.js"
+
+if [ ! -f "$entry" ]; then
+  echo "pied: not built yet ($entry is missing)" >&2
+  echo "  run: npm install && npm run build" >&2
+  echo "  and for the browser UI: npm run build -w @pied/web" >&2
+  exit 2
+fi
+
+exec node "$entry" "$@"
