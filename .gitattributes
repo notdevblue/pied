@@ -1,0 +1,11 @@
+# The POSIX launcher must keep LF endings. Checked out with CRLF it fails on
+# Linux and macOS with "bad interpreter: /usr/bin/env sh^M", and the failure
+# only appears on the machines that did not create the file.
+pied text eol=lf
+
+# The Windows counterpart wants CRLF for the same reason, in reverse.
+pied.cmd text eol=crlf
+
+# Everything else is normalised to LF in the repository and left to the user's
+# core.autocrlf on checkout.
+* text=auto
