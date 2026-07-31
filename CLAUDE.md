@@ -9,8 +9,7 @@ simplified and cannot be.
 
 ```sh
 npm install
-npm run build            # tsc --build across the workspace
-npm run build -w @pied/web
+npm run build            # tsc --build across the workspace, then the SPA
 ./pied doctor --json     # pied.cmd on PowerShell/cmd
 ```
 
@@ -18,6 +17,11 @@ npm run build -w @pied/web
 relative to itself, so it works from any directory and needs no install step.
 Exit codes pass through, which is what makes `./pied doctor --json; echo $?`
 usable in a script.
+
+While iterating, `npm run dev` is `tsc --build --watch` and `npm run
+build:node` skips the SPA — most of the wall clock and none of the work unless
+the SPA is what changed. Neither reaches into a process that is already
+running; see the staleness note further down.
 
 `doctor` is the entry point for setting this up without a human. The loop is:
 run it, apply the fixes it lists, run it again, until `ok: true`.
@@ -34,7 +38,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 218 tests, no network, no real model calls
+npm test                 # 222 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal
@@ -105,6 +109,13 @@ packages/
   `glab auth status` rather than looking for "gitlab" in the name.
 - **The CLI sets `process.exitCode` instead of calling `process.exit()`.**
   Exiting mid-close trips a libuv assertion on Windows.
+- **A running process does not pick up a rebuild, and now says so.** The TUI
+  watches the mtime of its own entry, and the daemon reports `startedAt` on
+  `/health`; either being older than the build on disk puts one line at the
+  bottom of the screen. It exists because the alternative cost two rounds of
+  "the feature was never added" — a long-running TUI was still drawing a header
+  that had been deleted, and the only clue was that the string no longer
+  existed in the source.
 - **The daemon reports `projectDir` on `/health` and the client checks it.** One
   daemon serves one project, and that has not changed — what changed is that the
   port no longer has to be global. `PIED_HOME/projects.json` maps each project

@@ -27,6 +27,7 @@ import { EMPTY_DRAFT, applyKey, type Draft } from './input.js';
 import { PaletteContext } from './palette.js';
 import { PALETTES, type ThemeName } from './theme.js';
 import { type TuiSettings, saveSettings } from './settings.js';
+import { useStaleBuild } from './stale.js';
 
 /**
  * Projects, then a conversation.
@@ -549,8 +550,19 @@ export function App({
     }
   });
 
+  // A long-running TUI holds the build it started with, and `npm run build`
+  // does not reach into it. Saying so beats the alternative, which twice read
+  // as "the feature was never added".
+  const stale = useStaleBuild(project?.startedAt);
+  const notice = stale.self
+    ? 'a newer build is on disk — q and relaunch to pick it up'
+    : stale.daemon
+      ? "this project's daemon predates the build on disk — restart it to pick it up"
+      : undefined;
+  const palette = PALETTES[theme];
+
   return (
-    <PaletteContext.Provider value={PALETTES[theme]}>
+    <PaletteContext.Provider value={palette}>
       {renderScreen({
         screen,
         projects,
@@ -563,11 +575,15 @@ export function App({
         slash: slashMatches(draft.value),
         choice,
         cols,
-        rows,
+        // The notice takes a row from the screen rather than being drawn over
+        // one: every screen here is sized to the terminal exactly, and one row
+        // too many is a dropped title.
+        rows: notice === undefined ? rows : rows - 1,
         scroll,
         tick,
         error,
       })}
+      {notice !== undefined && <Text color={palette.attention}>{notice}</Text>}
     </PaletteContext.Provider>
   );
 }

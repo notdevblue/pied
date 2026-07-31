@@ -63,6 +63,7 @@ export class Daemon {
   readonly #host: string;
   readonly #webDir: string | undefined;
   readonly #token: string;
+  readonly #startedAt = new Date().toISOString();
   #http: Server | undefined;
   #wss: WebSocketServer | undefined;
 
@@ -217,7 +218,15 @@ export class Daemon {
       // could silently drive the wrong repository.
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
-        JSON.stringify({ ok: true, version: PIED_VERSION, projectDir: this.#runtime.projectDir }),
+        // startedAt so a client can tell this daemon is older than the build
+        // on disk — it holds its engine and its plugins in memory, so a rebuild
+        // reaches it only through a restart.
+        JSON.stringify({
+          ok: true,
+          version: PIED_VERSION,
+          projectDir: this.#runtime.projectDir,
+          startedAt: this.#startedAt,
+        }),
       );
       return;
     }

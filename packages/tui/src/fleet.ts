@@ -45,6 +45,8 @@ export type ProjectStatus = 'offline' | 'connecting' | 'connected' | 'failed';
 export interface ProjectView {
   readonly entry: ProjectEntry;
   readonly status: ProjectStatus;
+  /** ISO time the daemon booted, once it has answered /health. */
+  readonly startedAt: string | undefined;
   readonly detail: string | undefined;
   readonly snapshot: StatusSnapshot;
   readonly events: readonly StoredEvent<DomainEvent>[];
@@ -54,6 +56,7 @@ export interface ProjectView {
 interface Slot {
   entry: ProjectEntry;
   status: ProjectStatus;
+  startedAt: string | undefined;
   detail: string | undefined;
   snapshot: StatusSnapshot;
   events: StoredEvent<DomainEvent>[];
@@ -98,6 +101,7 @@ export function useFleet(
     slots.current.set(entry.dir, {
       entry,
       status: 'offline',
+      startedAt: undefined,
       detail: undefined,
       snapshot: EMPTY,
       events: [],
@@ -156,6 +160,17 @@ export function useFleet(
           slot.snapshot = status;
           slot.events = history.events as StoredEvent<DomainEvent>[];
           render();
+          // Best effort and after the fact: it decides whether to show a
+          // notice, so it must not delay anything anyone is waiting for.
+          void fetch(`http://127.0.0.1:${slot.entry.port}/health`, {
+            signal: AbortSignal.timeout(1000),
+          })
+            .then((r) => r.json() as Promise<{ startedAt?: string }>)
+            .then((h) => {
+              slot.startedAt = h.startedAt;
+              render();
+            })
+            .catch(() => undefined);
         })
         .catch((err: unknown) => {
           // Not an error worth shouting about for a project nobody asked to
@@ -206,6 +221,7 @@ export function useFleet(
   const projects: ProjectView[] = [...slots.current.values()].map((s) => ({
     entry: s.entry,
     status: s.status,
+    startedAt: s.startedAt,
     detail: s.detail,
     snapshot: s.snapshot,
     events: s.events,
