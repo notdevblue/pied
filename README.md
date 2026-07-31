@@ -4,6 +4,8 @@ An orchestrator for coding agents. It dispatches them into isolated workspaces,
 lets you answer their questions from a browser or a terminal, and never lets a
 change leave your machine without you approving it.
 
+Requires Node.js 22+ and git.
+
 ```sh
 npm install && npm run build && npm run build -w @pied/web
 node packages/cli/dist/bin.js doctor
