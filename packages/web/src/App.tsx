@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { DoctorReport } from '@pied/plugin-api';
-import { AgentTab, AskBox, DiffView, SystemPanel, TabBar, type PluginRow } from './components.js';
+import { AgentTab, DiffView, PlanBox, SystemPanel, TabBar, type PluginRow } from './components.js';
 import { eventsForAgent, useDaemon } from './daemon.js';
 
 export default function App() {
@@ -86,9 +86,9 @@ export default function App() {
       {error && <div className="banner error">{error}</div>}
       {actionError && <div className="banner error">{actionError}</div>}
 
-      <AskBox
+      <PlanBox
         busy={snapshot.agents.some((a) => a.kind === 'orchestrator' && a.state === 'RUNNING')}
-        onAsk={(request) => run(() => execute({ type: 'orchestrator.ask', request }))}
+        onRequest={(request) => run(() => execute({ type: 'plan.request', request }))}
       />
 
 

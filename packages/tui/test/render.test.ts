@@ -218,7 +218,7 @@ describe('modes', () => {
   it('shows which target the next enter is for', async () => {
     const r = await open([]);
     await press(r, '/');
-    expect(r.lastFrame()).toContain('ask>');
+    expect(r.lastFrame()).toContain('plan>');
 
     await press(r, ESC, DOWN, DOWN);
     await press(r, ENTER);

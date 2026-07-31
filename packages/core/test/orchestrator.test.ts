@@ -191,7 +191,7 @@ describe('orchestrator', () => {
 
     const rt = await boot();
     const { agentId } = await rt.bus.execute(
-      { type: 'orchestrator.ask', request: 'fix alpha and beta' },
+      { type: 'plan.request', request: 'fix alpha and beta' },
       'cli',
     );
 
@@ -242,7 +242,7 @@ describe('orchestrator', () => {
 
     const rt = await boot();
     const { agentId } = await rt.bus.execute(
-      { type: 'orchestrator.ask', request: 'do something' },
+      { type: 'plan.request', request: 'do something' },
       'cli',
     );
 
@@ -265,7 +265,7 @@ describe('orchestrator', () => {
       { kind: 'done', structuredOutput: { tasks: [{ title: 't', instruction: 'i' }] } },
     ]);
     const rt = await boot();
-    await rt.bus.execute({ type: 'orchestrator.ask', request: 'plan it' }, 'cli');
+    await rt.bus.execute({ type: 'plan.request', request: 'plan it' }, 'cli');
     await waitFor(
       () => rt.engine.status(),
       (s) => s.plans.length > 0,
@@ -287,7 +287,7 @@ describe('orchestrator', () => {
       { kind: 'done', structuredOutput: { tasks: [{ title: 't', instruction: 'i' }] } },
     ]);
     const rt = await boot();
-    await rt.bus.execute({ type: 'orchestrator.ask', request: 'plan it' }, 'cli');
+    await rt.bus.execute({ type: 'plan.request', request: 'plan it' }, 'cli');
     await waitFor(
       () => rt.engine.status(),
       (s) => s.plans.length > 0,

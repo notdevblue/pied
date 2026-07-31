@@ -32,4 +32,4 @@ export type { LineCategory, RenderedLine } from './render.js';
 export { agentLabel, clip, renderEvent, short } from './render.js';
 
 export type { ClientMessage, PiedError, ServerMessage } from './wire.js';
-export { DEFAULT_HOST, DEFAULT_PORT } from './wire.js';
+export { DEFAULT_HOST, DEFAULT_PORT, PIED_VERSION } from './wire.js';

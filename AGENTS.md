@@ -184,7 +184,7 @@ Rules:
 ## Command reference
 
 ```
-./pied ask "<request>"                 orchestrator splits it into a plan you approve
+./pied plan "<request>"                orchestrator splits it into a plan you approve
 ./pied approve-plan <planId>           approve the plan and dispatch its agents
 ./pied reject-plan <planId> ["why"]    dismiss a proposal
 ./pied doctor [--json]                 diagnose; works with no daemon running

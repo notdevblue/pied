@@ -55,8 +55,12 @@ export type Command =
    * produces a plan proposal — it never dispatches. Approving the proposal is a
    * separate, human-gated command, which is why this one is safe to expose to
    * MCP.
+   *
+   * Named for what comes back, not for the act of asking: `ask` already means
+   * the other direction everywhere else here — an agent asking the user a
+   * question, answered with `agent.answer`.
    */
-  | { readonly type: 'orchestrator.ask'; readonly request: string; readonly model?: string }
+  | { readonly type: 'plan.request'; readonly request: string; readonly model?: string }
   | { readonly type: 'plan.propose'; readonly tasks: readonly TaskSpec[]; readonly note?: string }
   | { readonly type: 'plan.approve'; readonly planId: string }
   | { readonly type: 'plan.reject'; readonly planId: string; readonly reason?: string }
@@ -93,7 +97,8 @@ export type Command =
 export type CommandType = Command['type'];
 
 export interface CommandResults {
-  'orchestrator.ask': { readonly agentId: string };
+  /** The orchestrator session, not a plan — the plan arrives later as an event. */
+  'plan.request': { readonly agentId: string };
   'plan.propose': { readonly planId: string };
   'plan.approve': { readonly agentIds: readonly string[] };
   'plan.reject': { readonly planId: string };
@@ -155,9 +160,11 @@ const ALL: readonly Origin[] = ['web', 'cli', 'mcp', 'orchestrator', 'system'];
  * questions, which is what keeps an AI-driven session moving.
  */
 export const COMMAND_POLICY: Readonly<Record<CommandType, CommandPolicy>> = {
+  // The plan family reads top to bottom: anyone may ask for one or put one
+  // forward, only a person may act on it.
   // Safe for MCP: the orchestrator can only produce a proposal, and the
   // proposal still has to clear plan.approve, which MCP cannot reach.
-  'orchestrator.ask': { origins: ['web', 'cli', 'mcp'], humanGate: false },
+  'plan.request': { origins: ['web', 'cli', 'mcp'], humanGate: false },
   'plan.propose': { origins: ['web', 'cli', 'mcp', 'orchestrator'], humanGate: false },
   'plan.approve': { origins: ['web', 'cli'], humanGate: true },
   'plan.reject': { origins: ['web', 'cli'], humanGate: true },

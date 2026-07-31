@@ -5,16 +5,22 @@ import { agentLabel, renderEvent } from '@pied/shared';
 
 export type PluginRow = CommandResults['plugin.list']['plugins'][number];
 
-export function AskBox({ onAsk, busy }: { onAsk: (request: string) => void; busy: boolean }) {
+export function PlanBox({
+  onRequest,
+  busy,
+}: {
+  onRequest: (request: string) => void;
+  busy: boolean;
+}) {
   const [text, setText] = useState('');
   return (
     <form
-      className="ask"
+      className="plan-box"
       onSubmit={(e) => {
         e.preventDefault();
         const t = text.trim();
         if (t.length === 0) return;
-        onAsk(t);
+        onRequest(t);
         setText('');
       }}
     >
@@ -24,7 +30,7 @@ export function AskBox({ onAsk, busy }: { onAsk: (request: string) => void; busy
         onChange={(e) => setText(e.target.value)}
       />
       <button className="primary" type="submit" disabled={busy}>
-        {busy ? 'planning...' : 'ask'}
+        {busy ? 'planning...' : 'plan'}
       </button>
     </form>
   );

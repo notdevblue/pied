@@ -11,6 +11,7 @@ import type {
 } from '@pied/plugin-api';
 import {
   canTransition,
+  PIED_VERSION,
   TERMINAL_STATES,
   type AgentState,
   type DomainEvent,
@@ -134,7 +135,7 @@ export class Engine {
       });
     }
 
-    this.#emit({ type: 'daemon.started', version: '0.1.0' });
+    this.#emit({ type: 'daemon.started', version: PIED_VERSION });
     await this.#recoverAgents();
   }
 
@@ -327,7 +328,7 @@ export class Engine {
    * It produces a proposal and stops. Turning that into agents is
    * `plan.approve`, which only a person can call.
    */
-  async askOrchestrator(
+  async requestPlan(
     request: string,
     origin: Origin,
     model?: string,

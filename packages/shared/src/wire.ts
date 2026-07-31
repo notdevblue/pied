@@ -32,3 +32,12 @@ export type ServerMessage =
 
 export const DEFAULT_PORT = 4517;
 export const DEFAULT_HOST = '127.0.0.1';
+
+/**
+ * Version reported on `hello`, on `/health`, and in the `daemon.started` event.
+ *
+ * One constant because it is one claim. Written out three times, a bump touches
+ * two of them and the third quietly starts lying — and the one that lies is
+ * whichever a client happened to read.
+ */
+export const PIED_VERSION = '0.1.0';

@@ -41,8 +41,8 @@ body {
 .banner code { font-family: var(--mono); color: var(--fg); }
 .proposal { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 
-.ask { display: flex; gap: 8px; margin: 14px 0 4px; }
-.ask input { padding: 10px 12px; }
+.plan-box { display: flex; gap: 8px; margin: 14px 0 4px; }
+.plan-box input { padding: 10px 12px; }
 
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; padding: 12px 0; }
 .kind {

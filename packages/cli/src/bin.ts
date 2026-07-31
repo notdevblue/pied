@@ -45,7 +45,7 @@ running
   pied logs [--lines N]           the background daemon's own log
 
 work
-  pied ask "<request>"            let the orchestrator split it into a plan you approve
+  pied plan "<request>"           let the orchestrator split it into a plan you approve
   pied dispatch --task "..."      start one agent directly, skipping the plan
         [--title T] [--provider P] [--model M] [--validate CMD]
   pied propose --file plan.json   propose a multi-task plan for approval
@@ -301,16 +301,16 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
 
-      case 'ask': {
+      case 'plan': {
         const request = positionals.slice(1).join(' ').trim() || String(values['task'] ?? '');
         if (request.length === 0) {
           throw new CliError(
-            { code: 'usage', message: 'usage: pied ask "<what you want done>"' },
+            { code: 'usage', message: 'usage: pied plan "<what you want done>"' },
             2,
           );
         }
         const result = await client.execute({
-          type: 'orchestrator.ask',
+          type: 'plan.request',
           request,
           ...(values['model'] === undefined ? {} : { model: String(values['model']) }),
         });

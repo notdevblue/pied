@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Command, ClientMessage, Origin, ServerMessage } from '@pied/shared';
-import { DEFAULT_HOST } from '@pied/shared';
+import { DEFAULT_HOST, PIED_VERSION } from '@pied/shared';
 import { toPiedError } from './bus.js';
 import { piedHome } from './paths.js';
 import type { Runtime } from './runtime.js';
@@ -137,7 +137,7 @@ export class Daemon {
     };
 
     void this.#runtime.engine.status().then((snapshot) => {
-      send({ kind: 'hello', version: '0.1.0', snapshot, lastSeq: this.#runtime.log.lastSeq() });
+      send({ kind: 'hello', version: PIED_VERSION, snapshot, lastSeq: this.#runtime.log.lastSeq() });
     });
 
     const unsubscribe = this.#runtime.log.subscribe((stored) => send({ kind: 'event', stored }));
@@ -178,7 +178,7 @@ export class Daemon {
       // could silently drive the wrong repository.
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
-        JSON.stringify({ ok: true, version: '0.1.0', projectDir: this.#runtime.projectDir }),
+        JSON.stringify({ ok: true, version: PIED_VERSION, projectDir: this.#runtime.projectDir }),
       );
       return;
     }

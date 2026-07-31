@@ -20,7 +20,7 @@ import { Detail, GateStrip, Header, Rail, TabStrip } from './panes.js';
 import { Confirm, Pager, SystemPanel, type ConfirmState, type PluginRow } from './overlays.js';
 import { EMPTY_DRAFT, InputLine, applyKey, type Draft } from './input.js';
 
-type Mode = 'nav' | 'ask' | 'answer';
+type Mode = 'nav' | 'plan' | 'answer';
 
 type Overlay =
   | { kind: 'none' }
@@ -326,7 +326,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
       const value = edit.value;
       setDraft(EMPTY_DRAFT);
       setMode('nav');
-      if (mode === 'ask') return run(() => execute({ type: 'orchestrator.ask', request: value }));
+      if (mode === 'plan') return run(() => execute({ type: 'plan.request', request: value }));
       if (answerTo) {
         const target = answerTo;
         return run(() =>
@@ -345,7 +345,7 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
     if (input === 'q') return exit();
     if (input === '/') {
       setDraft(EMPTY_DRAFT);
-      return setMode('ask');
+      return setMode('plan');
     }
     if (input === 's') return openSystem();
     // Functional updates: a held arrow key can deliver several events before
@@ -410,7 +410,10 @@ export function App({ client, url }: { client: DaemonClient; url: string }) {
     }
   });
 
-  const prefix = mode === 'ask' ? 'ask>' : mode === 'answer' ? `answer ${answerTo?.agentId ?? ''}>` : '';
+  // Named for what comes back. `ask` is the other direction in this UI — the
+  // question an agent is waiting on, three rows up.
+  const prefix =
+    mode === 'plan' ? 'plan>' : mode === 'answer' ? `answer ${answerTo?.agentId ?? ''}>` : '';
 
   return (
     <Box flexDirection="column" width={cols} height={rows}>
@@ -532,7 +535,7 @@ function Hints({
       {[
         '[↑↓] select',
         '[enter] act',
-        '[/] ask',
+        '[/] plan',
         ...(agent ? ['[d] diff', '[p] publish', '[X] discard'] : []),
         ...(canInterrupt(row) ? ['[esc] interrupt'] : []),
         '[s] system',

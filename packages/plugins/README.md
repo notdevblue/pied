@@ -193,7 +193,7 @@ description:
   'rather than a guess at it.'
 ```
 
-With the second description, `./pied ask "Do what PIED-7 asks for."` produces a
+With the second description, `./pied plan "Do what PIED-7 asks for."` produces a
 tool call before the model looks at a single file — it has no other way to learn
 what PIED-7 says.
 
