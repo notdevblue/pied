@@ -28,6 +28,28 @@ export class ConfigEditError extends Error {
 interface FieldSpec {
   readonly type: 'string' | 'boolean' | 'integer';
   readonly description?: string;
+  /**
+   * Allowed values, when the schema names them.
+   *
+   * Checked here rather than only at load time: `loadConfig` falls back to a
+   * default and adds a warning, so without this `pied config set logLevel
+   * verbose` would report success, change nothing observable, and turn up two
+   * commands later as a doctor warning about a file the user thought was right.
+   */
+  readonly enum?: readonly string[];
+}
+
+function fieldSpec(spec: Record<string, unknown>): FieldSpec | undefined {
+  const type = spec['type'];
+  if (type !== 'string' && type !== 'boolean' && type !== 'integer') return undefined;
+  const values = spec['enum'];
+  return {
+    type,
+    ...(typeof spec['description'] === 'string' ? { description: spec['description'] } : {}),
+    ...(Array.isArray(values) && values.every((v) => typeof v === 'string')
+      ? { enum: values as string[] }
+      : {}),
+  };
 }
 
 /**
@@ -79,13 +101,8 @@ function flatten(node: Record<string, unknown>, prefix: string): Map<string, Fie
       for (const [k, v] of flatten(spec, path)) out.set(k, v);
       continue;
     }
-    const type = spec['type'];
-    if (type === 'string' || type === 'boolean' || type === 'integer') {
-      out.set(path, {
-        type,
-        ...(typeof spec['description'] === 'string' ? { description: spec['description'] } : {}),
-      });
-    }
+    const field = fieldSpec(spec);
+    if (field) out.set(path, field);
   }
   return out;
 }
@@ -101,19 +118,12 @@ export function configFields(projectDir?: string): Map<string, FieldSpec> {
       if (typeof raw !== 'object' || raw === null) continue;
       const spec = raw as Record<string, unknown>;
       const path = prefix ? `${prefix}.${key}` : key;
-      const type = spec['type'];
-      if (type === 'object') {
+      if (spec['type'] === 'object') {
         walk(spec, path);
         continue;
       }
-      if (type === 'string' || type === 'boolean' || type === 'integer') {
-        out.set(path, {
-          type,
-          ...(typeof spec['description'] === 'string'
-            ? { description: spec['description'] }
-            : {}),
-        });
-      }
+      const field = fieldSpec(spec);
+      if (field) out.set(path, field);
     }
   };
   walk(schemaFor('config'), '');
@@ -137,6 +147,11 @@ function parseValue(raw: string, spec: FieldSpec, path: string): string | boolea
       return n;
     }
     case 'string':
+      if (spec.enum && !spec.enum.includes(raw)) {
+        throw new ConfigEditError(
+          `"${path}" must be one of ${spec.enum.join(' | ')}; got ${JSON.stringify(raw)}`,
+        );
+      }
       return raw;
   }
 }

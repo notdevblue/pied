@@ -35,18 +35,28 @@ interface Config {
   readonly poolSize: number;
   readonly clientTemplate?: string;
   readonly clientPrefix?: string;
+  /** A depot big enough to need a pool is a depot whose sync outlasts any fixed guess. */
+  readonly syncTimeoutMs: number;
+  readonly submitTimeoutMs: number;
 }
+
+const DEFAULT_SYNC_TIMEOUT_MS = 60 * 60 * 1000;
+const DEFAULT_SUBMIT_TIMEOUT_MS = 30 * 60 * 1000;
 
 function readConfig(host: PluginHostApi): Config {
   const c = host.config;
   const str = (k: string): string | undefined =>
     typeof c[k] === 'string' && (c[k] as string).length > 0 ? (c[k] as string) : undefined;
   const size = typeof c['poolSize'] === 'number' ? (c['poolSize'] as number) : 4;
+  const ms = (k: string, dflt: number): number =>
+    typeof c[k] === 'number' && (c[k] as number) > 0 ? (c[k] as number) : dflt;
   return {
     poolRoot: str('poolRoot') ?? '',
     poolSize: Math.max(1, Math.min(32, size)),
     ...(str('clientTemplate') === undefined ? {} : { clientTemplate: str('clientTemplate')! }),
     ...(str('clientPrefix') === undefined ? {} : { clientPrefix: str('clientPrefix')! }),
+    syncTimeoutMs: ms('syncTimeoutMs', DEFAULT_SYNC_TIMEOUT_MS),
+    submitTimeoutMs: ms('submitTimeoutMs', DEFAULT_SUBMIT_TIMEOUT_MS),
   };
 }
 
@@ -124,7 +134,7 @@ class P4PoolProvider implements WorkspaceProvider {
       // picks up this client, including the ones the agent runs itself.
       writeFileSync(join(root, '.p4config'), `P4CLIENT=${client}\n`, 'utf8');
 
-      const sync = await p4(root, ['sync'], 60 * 60 * 1000);
+      const sync = await p4(root, ['sync'], this.#config.syncTimeoutMs);
       if (sync.code !== 0 && !/up-to-date/i.test(sync.stderr)) {
         return fail(`sync ${client}`, sync.stderr.trim() || sync.stdout.trim());
       }
@@ -194,7 +204,7 @@ class P4PoolProvider implements WorkspaceProvider {
       );
     }
 
-    const sync = await p4(root, ['sync'], 60 * 60 * 1000);
+    const sync = await p4(root, ['sync'], this.#config.syncTimeoutMs);
     if (sync.code !== 0 && !/up-to-date/i.test(sync.stderr)) {
       throw new Error(`p4 sync failed for slot ${index + 1}: ${sync.stderr.trim()}`);
     }
@@ -272,7 +282,7 @@ class P4PoolProvider implements WorkspaceProvider {
   }
 
   async syncLatest(ws: Workspace): Promise<{ conflicts: readonly string[] }> {
-    const sync = await p4(ws.root, ['sync'], 60 * 60 * 1000);
+    const sync = await p4(ws.root, ['sync'], this.#config.syncTimeoutMs);
     if (sync.code !== 0 && !/up-to-date/i.test(sync.stderr)) {
       throw new Error(sync.stderr.trim() || 'p4 sync failed');
     }
@@ -291,7 +301,7 @@ class P4PoolProvider implements WorkspaceProvider {
     const cl = ws.handle['changelist'];
     if (!cl) return { ok: false, detail: 'this workspace has no changelist to submit' };
 
-    const submit = await p4(ws.root, ['submit', '-c', cl], 30 * 60 * 1000);
+    const submit = await p4(ws.root, ['submit', '-c', cl], this.#config.submitTimeoutMs);
     if (submit.code !== 0) {
       const detail = submit.stderr.trim() || submit.stdout.trim() || 'p4 submit failed';
       return { ok: false, detail };

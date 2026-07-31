@@ -17,6 +17,10 @@
         "type": "string",
         "default": "pied/",
         "description": "Prefix for per-agent branches"
+      },
+      "worktreeRoot": {
+        "type": "string",
+        "description": "Directory holding one worktree per agent. Defaults to PIED_HOME/plugin-data/git/worktrees. Change it only with no agent holding a workspace — a moved root cannot be re-acquired."
       }
     }
   }

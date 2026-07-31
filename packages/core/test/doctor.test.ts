@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,6 +8,7 @@ import { DEFAULT_CONFIG } from '../src/config.js';
 import { runDoctor } from '../src/doctor/index.js';
 import { runStandaloneDoctor } from '../src/doctor/standalone.js';
 import { silentLogger } from '../src/logger.js';
+import { bundledPluginsDir } from '../src/paths.js';
 import { loadPlugins } from '../src/plugins/loader.js';
 import { PluginRegistry } from '../src/plugins/registry.js';
 
@@ -164,6 +166,22 @@ describe('doctor', () => {
     const report = await runStandaloneDoctor(home, [FIXTURES]);
     expect(report.checks.some((c) => c.id === 'node.version')).toBe(true);
     expect(report.checks.some((c) => c.id === 'vcs.detected')).toBe(true);
+  });
+
+  it('rolls the detected VCS provider’s own checks into the report', async () => {
+    // These were written, documented as "rolled into pied doctor verbatim", and
+    // never run: the VCS arrived here as an id string rather than a provider, so
+    // nothing called probe(). A repo with no remote is the cheapest observable
+    // proof that it does now — publishing from it would fail.
+    const repo = mkdtempSync(join(tmpdir(), 'pied-doc-repo-'));
+    try {
+      execFileSync('git', ['init', repo], { windowsHide: true });
+      const report = await runStandaloneDoctor(repo, [bundledPluginsDir()]);
+      const check = report.checks.find((c) => c.id === 'vcs.git.remote');
+      expect(check?.status).toBe('warn');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it('reports no-provider as a failure rather than a silent empty list', async () => {

@@ -24,6 +24,16 @@
       "clientPrefix": {
         "type": "string",
         "description": "Prefix for generated client names. Defaults to your p4 user name."
+      },
+      "syncTimeoutMs": {
+        "type": "integer",
+        "default": 3600000,
+        "description": "Budget for one `p4 sync`. The first sync of a slot is the whole depot; raise it for a large one."
+      },
+      "submitTimeoutMs": {
+        "type": "integer",
+        "default": 1800000,
+        "description": "Budget for `p4 submit`."
       }
     }
   }

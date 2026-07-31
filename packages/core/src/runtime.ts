@@ -37,8 +37,8 @@ export interface Runtime {
  * engine.
  */
 export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
-  const logger = opts.logger ?? createLogger('info');
   const { config, warnings } = loadConfig(opts.projectDir);
+  const logger = opts.logger ?? createLogger(config.logLevel);
 
   const log = new EventLog({ file: opts.eventLogPath ?? eventLogFile(opts.projectDir) });
 

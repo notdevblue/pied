@@ -21,6 +21,13 @@ const CONFIG_SCHEMA = {
   additionalProperties: false,
   properties: {
     port: { type: 'integer', default: 4517, description: 'Daemon port on 127.0.0.1' },
+    logLevel: {
+      type: 'string',
+      enum: ['debug', 'info', 'warn', 'error'],
+      default: 'info',
+      description:
+        'How much the daemon writes to PIED_HOME/logs/daemon.log. An auto-started daemon has no terminal, so that file is the only account of what it did.',
+    },
     defaultProvider: { type: 'string', description: 'Provider plugin id used when none is given' },
     defaultModel: { type: 'string' },
     mcp: {

@@ -139,6 +139,13 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   }
 
   // VCS ------------------------------------------------------------------
+  //
+  // The detected provider is probed as well as named. `vcsDetected` used to be
+  // the whole VCS section, which meant every check a WorkspaceProvider.probe()
+  // reported — git missing from PATH, an unset Perforce poolRoot, an unprovisioned
+  // pool — was written, documented as "rolled into pied doctor", and never run.
+  // Only the detected one: probing Perforce on a git machine would report p4 as
+  // missing when nothing here needs it.
   checks.push(
     deps.vcsDetected
       ? {
@@ -158,6 +165,25 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
           },
         },
   );
+
+  if (deps.vcsDetected !== undefined) {
+    const provider = deps.registry.vcsProvider(deps.vcsDetected);
+    if (provider) {
+      // `probe()` is contracted not to throw, but doctor has to stay usable
+      // precisely when a plugin is misbehaving — same reason the provider probes
+      // above are wrapped.
+      try {
+        const probe = await provider.probe();
+        checks.push(...probe.issues);
+      } catch (err) {
+        checks.push({
+          id: `vcs.${deps.vcsDetected}.probe`,
+          status: 'fail',
+          detail: `probe() threw: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+  }
 
   // Can a dispatched agent actually build what it edits? ------------------
   if (deps.config.workspace.setup === undefined) {

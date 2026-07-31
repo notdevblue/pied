@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { DEFAULT_PORT } from '@pied/shared';
+import type { LogLevel } from './logger.js';
 import { configFile } from './paths.js';
 
 /**
@@ -11,6 +12,15 @@ export interface PiedConfig {
   readonly port: number;
   readonly defaultProvider?: string;
   readonly defaultModel?: string;
+  /**
+   * How much the daemon writes to its log.
+   *
+   * An auto-started daemon is detached and has no terminal, so that file is the
+   * only account of what it did — and it was fixed at `info`, which meant the
+   * one thing you cannot do while diagnosing a daemon that misbehaves in the
+   * background is ask it for more detail.
+   */
+  readonly logLevel: LogLevel;
   readonly mcp: {
     /**
      * Lets MCP call `agent.dispatch` directly instead of only proposing a plan.
@@ -49,8 +59,11 @@ export interface PiedConfig {
 
 const DEFAULT_SETUP_TIMEOUT_MS = 15 * 60 * 1000;
 
+const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
+
 export const DEFAULT_CONFIG: PiedConfig = {
   port: DEFAULT_PORT,
+  logLevel: 'info',
   mcp: { allowDirectDispatch: false },
   autoPublish: { enabled: false },
   workspace: { setupTimeoutMs: DEFAULT_SETUP_TIMEOUT_MS },
@@ -107,6 +120,12 @@ export function loadConfig(projectDir: string): ConfigLoadResult {
     warnings.push(`"${key}" must be a string; ignoring`);
     return undefined;
   };
+  const level = (v: unknown, key: string): LogLevel => {
+    if (v === undefined) return 'info';
+    if (typeof v === 'string' && LOG_LEVELS.includes(v as LogLevel)) return v as LogLevel;
+    warnings.push(`"${key}" must be one of ${LOG_LEVELS.join(' | ')}; using info`);
+    return 'info';
+  };
 
   const mcpRaw = (o['mcp'] ?? {}) as Record<string, unknown>;
   const autoRaw = (o['autoPublish'] ?? {}) as Record<string, unknown>;
@@ -128,6 +147,7 @@ export function loadConfig(projectDir: string): ConfigLoadResult {
   return {
     config: {
       port: num(o['port'], DEFAULT_CONFIG.port, 'port'),
+      logLevel: level(o['logLevel'], 'logLevel'),
       ...(defaultProvider === undefined ? {} : { defaultProvider }),
       ...(defaultModel === undefined ? {} : { defaultModel }),
       mcp: {

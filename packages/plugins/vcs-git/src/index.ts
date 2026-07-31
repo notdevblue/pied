@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   defineVcs,
   type DoctorCheck,
@@ -15,8 +15,10 @@ import { git, gitOk, gitOut } from './git.js';
 /**
  * Git workspace isolation via `git worktree`.
  *
- * Worktrees live under the plugin's own data directory, not inside the repo, so
- * an agent's scratch space never shows up in the user's `git status`.
+ * Worktrees live outside the repo, so an agent's scratch space never shows up in
+ * the user's `git status`. Where exactly is `worktreeRoot`; the default sits
+ * under the plugin's own data directory in PIED_HOME, which is on the system
+ * drive and not always where there is room for one full checkout per agent.
  */
 
 function slug(s: string): string {
@@ -32,23 +34,67 @@ function slug(s: string): string {
  * is already checked out. Drive-letter case can differ too.
  */
 function samePath(a: string, b: string): boolean {
-  const norm = (p: string): string => {
-    const slashes = p.replace(/\\/g, '/').replace(/\/+$/, '');
-    return process.platform === 'win32' ? slashes.toLowerCase() : slashes;
+  return normPath(a) === normPath(b);
+}
+
+function normPath(p: string): string {
+  const slashes = p.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? slashes.toLowerCase() : slashes;
+}
+
+export interface WorktreeEntry {
+  readonly path: string;
+  /** Short branch name, or undefined for a detached checkout. */
+  readonly branch?: string;
+}
+
+/**
+ * Parse `git worktree list --porcelain`.
+ *
+ * Exported and pure because two callers need it for different reasons: `acquire`
+ * asks "is this exact path already a worktree", and `probe` asks "are any of my
+ * worktrees somewhere other than where I would put them now".
+ */
+export function parseWorktrees(stdout: string): WorktreeEntry[] {
+  const out: WorktreeEntry[] = [];
+  let path: string | undefined;
+  let branch: string | undefined;
+  const flush = (): void => {
+    if (path !== undefined) out.push({ path, ...(branch === undefined ? {} : { branch }) });
+    path = undefined;
+    branch = undefined;
   };
-  return norm(a) === norm(b);
+  for (const line of stdout.split('\n')) {
+    const text = line.trim();
+    if (text.startsWith('worktree ')) {
+      flush();
+      path = text.slice('worktree '.length);
+    } else if (text.startsWith('branch ')) {
+      branch = text.slice('branch '.length).replace(/^refs\/heads\//, '');
+    }
+  }
+  flush();
+  return out;
 }
 
 class GitWorkspaceProvider implements WorkspaceProvider {
   readonly #host: PluginHostApi;
   readonly #remote: string;
   readonly #prefix: string;
+  readonly #root: string;
 
   constructor(host: PluginHostApi) {
     this.#host = host;
     this.#remote = typeof host.config['remote'] === 'string' ? host.config['remote'] : 'origin';
     this.#prefix =
       typeof host.config['branchPrefix'] === 'string' ? host.config['branchPrefix'] : 'pied/';
+    const configured = host.config['worktreeRoot'];
+    // resolve() rather than the raw value: a relative path in pied.config.json
+    // would otherwise land wherever the daemon happened to be started from.
+    this.#root =
+      typeof configured === 'string' && configured.length > 0
+        ? resolve(configured)
+        : join(host.paths.dataDir, 'worktrees');
   }
 
   get #repo(): string {
@@ -56,7 +102,7 @@ class GitWorkspaceProvider implements WorkspaceProvider {
   }
 
   #worktreeRoot(taskId: string): string {
-    return join(this.#host.paths.dataDir, 'worktrees', slug(taskId));
+    return join(this.#root, slug(taskId));
   }
 
   async capacity(): Promise<WorkspaceCapacity> {
@@ -107,7 +153,52 @@ class GitWorkspaceProvider implements WorkspaceProvider {
         },
       });
     }
+
+    const stray = await this.#strandedWorktrees();
+    if (stray.length > 0) {
+      // `acquire` looks for a worktree at the path it would create *now*, so a
+      // root that moved under a live agent sends it down the fresh branch, where
+      // `worktree add -B` fails because that branch is checked out at the old
+      // path. The work is still there, which is why this is a warning and not a
+      // failure — but the agent holding it cannot be resumed until the root
+      // points back at it or it is discarded.
+      const previous = dirname(stray[0]!.path);
+      issues.push({
+        id: 'vcs.git.worktreeRoot',
+        status: 'warn',
+        detail:
+          `${stray.length} agent worktree(s) are outside worktreeRoot (${this.#root}): ` +
+          `${stray.map((w) => w.path).join(', ')} — those agents cannot be resumed from the current root`,
+        fix: {
+          command: `pied config set plugins.git.worktreeRoot ${previous}`,
+          automatable: false,
+          reason:
+            'Either point the root back at the existing work or discard those agents — which one is the user’s call, and one of them throws work away.',
+        },
+      });
+    }
     return { available: true, issues };
+  }
+
+  /**
+   * Our worktrees (by branch prefix) that live somewhere the current root would
+   * not put them.
+   *
+   * Paths come back resolved rather than as git printed them: git uses forward
+   * slashes even on Windows, and these end up in a `detail` string and in a
+   * `pied config set` command the user is expected to read and run next to
+   * `this.#root`, which is a platform path.
+   */
+  async #strandedWorktrees(): Promise<WorktreeEntry[]> {
+    const listed = await git(this.#repo, ['worktree', 'list', '--porcelain']);
+    if (listed.code !== 0) return [];
+    return parseWorktrees(listed.stdout)
+      .filter(
+        (w) =>
+          w.branch?.startsWith(this.#prefix) === true &&
+          normPath(dirname(w.path)) !== normPath(this.#root),
+      )
+      .map((w) => ({ ...w, path: resolve(w.path) }));
   }
 
   async acquire(taskId: string): Promise<Workspace> {
@@ -118,11 +209,7 @@ class GitWorkspaceProvider implements WorkspaceProvider {
     // Re-acquiring the same task reuses its worktree rather than failing —
     // this is the path a restarted daemon takes when it still holds the lease.
     const existing = await git(this.#repo, ['worktree', 'list', '--porcelain']);
-    const roots = existing.stdout
-      .split('\n')
-      .filter((l) => l.startsWith('worktree '))
-      .map((l) => l.slice('worktree '.length).trim());
-    const fresh = !roots.some((r) => samePath(r, root));
+    const fresh = !parseWorktrees(existing.stdout).some((w) => samePath(w.path, root));
     if (fresh) {
       const add = await git(this.#repo, ['worktree', 'add', '-B', branch, root, 'HEAD']);
       if (add.code !== 0) {

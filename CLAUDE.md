@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 158 tests, no network, no real model calls
+npm test                 # 169 tests, no network, no real model calls
 ```
 
 ## The four invariants
@@ -126,6 +126,18 @@ packages/
 - **`workspace.setup` has no default.** Guessing either burns minutes per
   dispatch or does nothing useful; `doctor` detects the gap from a lockfile and
   warns, which is the same detect-don't-guess rule as `automatable: false`.
+- **`plugins.git.worktreeRoot` cannot be changed while an agent holds a
+  workspace.** `acquire` looks for a worktree where the *current* root would put
+  one, so a moved root sends a held task down the fresh branch, where
+  `worktree add -B` fails: that branch is already checked out at the old path.
+  The work is still on disk, so `vcs-git`'s `probe()` reports it as a warning
+  naming the old root rather than letting the next dispatch discover it.
+- **The detected VCS provider is probed by `doctor`, not just named.** Its
+  `probe()` used to be dead code — the VCS reached `runDoctor` as an id string
+  rather than a provider, so `vcs.git.remote`, `vcs.p4.poolRoot` and the rest
+  were written, documented as rolled in, and never run. Only the *detected* one
+  is probed: on a git machine, probing Perforce would report `p4` as missing
+  when nothing here needs it.
 
 ## Writing a plugin
 
