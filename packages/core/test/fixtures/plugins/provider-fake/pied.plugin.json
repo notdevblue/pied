@@ -1,0 +1,7 @@
+{
+  "id": "fake",
+  "kind": "provider",
+  "apiVersion": 1,
+  "displayName": "Fake provider (tests)",
+  "entry": "./index.mjs"
+}

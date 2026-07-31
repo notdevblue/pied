@@ -1,0 +1,152 @@
+import type { AgentState } from './state.js';
+
+/** Where a command or event originated. Drives the MCP restriction policy. */
+export type Origin = 'web' | 'cli' | 'mcp' | 'orchestrator' | 'system';
+
+export interface TaskSpec {
+  readonly taskId: string;
+  readonly title: string;
+  readonly instruction: string;
+  readonly provider: string;
+  readonly model?: string;
+  /** Re-run after a rebase to prove the change still holds. */
+  readonly validateCommand?: string;
+  /** Best-effort prediction used for overlap warnings before any work starts. */
+  readonly expectedFiles?: readonly string[];
+}
+
+/**
+ * Append-only domain events. State is a fold over these — never mutate a row
+ * and expect a replay to agree with it.
+ */
+export type DomainEvent =
+  | { readonly type: 'daemon.started'; readonly version: string }
+  | {
+      readonly type: 'plan.proposed';
+      readonly planId: string;
+      readonly origin: Origin;
+      readonly tasks: readonly TaskSpec[];
+      readonly note?: string;
+    }
+  | { readonly type: 'plan.approved'; readonly planId: string; readonly origin: Origin }
+  | {
+      readonly type: 'plan.rejected';
+      readonly planId: string;
+      readonly origin: Origin;
+      readonly reason?: string;
+    }
+  | {
+      readonly type: 'agent.created';
+      readonly agentId: string;
+      readonly planId: string;
+      readonly spec: TaskSpec;
+    }
+  | {
+      readonly type: 'agent.state';
+      readonly agentId: string;
+      readonly from: AgentState;
+      readonly to: AgentState;
+      readonly reason?: string;
+    }
+  /** Provider's own session id — the only thing that makes restart re-attach possible. */
+  | {
+      readonly type: 'agent.session';
+      readonly agentId: string;
+      readonly providerSessionId: string;
+    }
+  | {
+      readonly type: 'agent.output';
+      readonly agentId: string;
+      readonly stream: 'text' | 'thinking';
+      readonly text: string;
+    }
+  | {
+      readonly type: 'agent.tool';
+      readonly agentId: string;
+      readonly name: string;
+      readonly input: unknown;
+      readonly status: 'start' | 'ok' | 'error';
+    }
+  | {
+      readonly type: 'agent.ask';
+      readonly agentId: string;
+      readonly requestId: string;
+      readonly question: string;
+      readonly options?: readonly string[];
+    }
+  | {
+      readonly type: 'agent.approvalRequested';
+      readonly agentId: string;
+      readonly requestId: string;
+      readonly tool: string;
+      readonly input: unknown;
+    }
+  | {
+      readonly type: 'agent.responded';
+      readonly agentId: string;
+      readonly requestId: string;
+      readonly origin: Origin;
+      readonly response:
+        | { readonly type: 'answer'; readonly text: string }
+        | { readonly type: 'approve' }
+        | { readonly type: 'deny'; readonly message?: string };
+    }
+  | { readonly type: 'agent.error'; readonly agentId: string; readonly message: string }
+  /** Layer-2 guard fired. Must be visible in the log — it is how a user confirms the gate works. */
+  | {
+      readonly type: 'guard.denied';
+      readonly agentId: string;
+      readonly command: string;
+      readonly pattern: string;
+    }
+  | {
+      readonly type: 'workspace.acquired';
+      readonly agentId: string;
+      readonly workspaceId: string;
+      readonly root: string;
+      readonly handle: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly type: 'workspace.released';
+      readonly agentId: string;
+      readonly workspaceId: string;
+      readonly reason: 'published' | 'discarded';
+    }
+  | {
+      readonly type: 'publish.requested';
+      readonly agentId: string;
+      readonly changedFiles: readonly string[];
+    }
+  /**
+   * The human gate. `origin` is constrained to 'web' | 'cli' at the bus, and
+   * there is no MCP tool that can produce this event.
+   */
+  | { readonly type: 'publish.approved'; readonly agentId: string; readonly origin: Origin }
+  | {
+      readonly type: 'publish.completed';
+      readonly agentId: string;
+      readonly ok: boolean;
+      readonly ref?: string;
+      readonly detail: string;
+    }
+  | {
+      readonly type: 'plugin.loaded';
+      readonly pluginId: string;
+      readonly kind: string;
+      readonly displayName: string;
+    }
+  | {
+      readonly type: 'plugin.failed';
+      readonly pluginId: string;
+      readonly dir: string;
+      readonly reason: string;
+    };
+
+export type DomainEventType = DomainEvent['type'];
+
+export interface StoredEvent<E extends DomainEvent = DomainEvent> {
+  readonly seq: number;
+  /** ISO 8601. Assigned by the log, never by the caller. */
+  readonly at: string;
+  readonly event: E;
+}

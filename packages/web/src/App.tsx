@@ -1,0 +1,137 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AgentTab, DiffView, TabBar } from './components.js';
+import { eventsForAgent, useDaemon } from './daemon.js';
+
+export default function App() {
+  const { connected, error, snapshot, events, execute } = useDaemon();
+  const [selected, setSelected] = useState<string | undefined>(undefined);
+  const [diff, setDiff] = useState<string | undefined>(undefined);
+  const [actionError, setActionError] = useState<string | undefined>(undefined);
+
+  // Follow the agent that needs a person: an unanswered question first, then a
+  // change waiting to be approved. Otherwise leave the user where they were.
+  useEffect(() => {
+    if (selected && snapshot.agents.some((a) => a.agentId === selected)) return;
+    const needsUser =
+      snapshot.agents.find((a) => a.pending.length > 0) ??
+      snapshot.agents.find((a) => a.state === 'AWAITING_APPROVAL') ??
+      snapshot.agents[0];
+    setSelected(needsUser?.agentId);
+  }, [snapshot.agents, selected]);
+
+  const agent = useMemo(
+    () => snapshot.agents.find((a) => a.agentId === selected),
+    [snapshot.agents, selected],
+  );
+  const agentEvents = useMemo(
+    () => (agent ? eventsForAgent(events, agent.agentId) : []),
+    [events, agent],
+  );
+
+  const run = (fn: () => Promise<unknown>) => {
+    setActionError(undefined);
+    void fn().catch((err: unknown) =>
+      setActionError(err instanceof Error ? err.message : String(err)),
+    );
+  };
+
+  const proposals = snapshot.plans.filter((p) => p.status === 'proposed');
+
+  return (
+    <div className="app">
+      <header className="top">
+        <strong>pied</strong>
+        <span className={`status ${connected ? 'up' : 'down'}`}>
+          {connected ? 'connected' : 'disconnected'}
+        </span>
+        {snapshot.capacity && (
+          <span className="muted">
+            workspaces:{' '}
+            {snapshot.capacity.total === null
+              ? 'unbounded'
+              : `${snapshot.capacity.available ?? '?'} of ${snapshot.capacity.total} free`}
+          </span>
+        )}
+      </header>
+
+      {error && <div className="banner error">{error}</div>}
+      {actionError && <div className="banner error">{actionError}</div>}
+
+      {proposals.length > 0 && (
+        <div className="banner">
+          {proposals.map((p) => (
+            <div key={p.planId} className="proposal">
+              <div>
+                <strong>{p.tasks.length} task(s) proposed</strong>
+                <span className="muted"> from {p.origin}</span>
+                <ul className="files">
+                  {p.tasks.map((t) => (
+                    <li key={t.taskId}>
+                      {t.title} <span className="muted">[{t.provider}]</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="row">
+                <button
+                  className="primary"
+                  onClick={() => run(() => execute({ type: 'plan.approve', planId: p.planId }))}
+                >
+                  approve &amp; dispatch
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => run(() => execute({ type: 'plan.reject', planId: p.planId }))}
+                >
+                  reject
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <TabBar
+        agents={snapshot.agents}
+        active={selected}
+        onSelect={setSelected}
+        pendingCount={(a) => a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0)}
+      />
+
+      {agent ? (
+        <AgentTab
+          agent={agent}
+          events={agentEvents}
+          onAnswer={(requestId, text) =>
+            run(() => execute({ type: 'agent.answer', agentId: agent.agentId, requestId, text }))
+          }
+          onRespondTool={(requestId, decision) =>
+            run(() =>
+              execute({ type: 'agent.respondTool', agentId: agent.agentId, requestId, decision }),
+            )
+          }
+          onApprove={() =>
+            run(() => execute({ type: 'publish.approve', agentId: agent.agentId }))
+          }
+          onDiff={() =>
+            run(async () => {
+              const r = await execute({ type: 'query.diff', agentId: agent.agentId });
+              setDiff(r.diff);
+            })
+          }
+          onDiscard={() => run(() => execute({ type: 'agent.discard', agentId: agent.agentId }))}
+        />
+      ) : (
+        <section className="empty">
+          <p>No agents yet.</p>
+          <pre>pied dispatch --task "fix the login redirect"</pre>
+          <p className="muted">
+            Dispatch from the CLI or through an MCP client. This tab stays in sync either way.
+          </p>
+        </section>
+      )}
+
+      {diff !== undefined && <DiffView diff={diff} onClose={() => setDiff(undefined)} />}
+    </div>
+  );
+}

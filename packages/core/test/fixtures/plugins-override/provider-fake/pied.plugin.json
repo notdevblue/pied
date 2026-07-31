@@ -1,0 +1,7 @@
+{
+  "id": "fake",
+  "kind": "provider",
+  "apiVersion": 1,
+  "displayName": "Overridden fake provider",
+  "entry": "./index.mjs"
+}

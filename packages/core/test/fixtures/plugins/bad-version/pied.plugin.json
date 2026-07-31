@@ -1,0 +1,7 @@
+{
+  "id": "bad-version",
+  "kind": "provider",
+  "apiVersion": 999,
+  "displayName": "Built against a future API",
+  "entry": "./index.mjs"
+}

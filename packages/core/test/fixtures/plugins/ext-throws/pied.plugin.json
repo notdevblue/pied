@@ -1,0 +1,7 @@
+{
+  "id": "ext-throws",
+  "kind": "extension",
+  "apiVersion": 1,
+  "displayName": "Extension that fails to activate",
+  "entry": "./index.mjs"
+}

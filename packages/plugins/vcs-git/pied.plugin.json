@@ -1,0 +1,23 @@
+{
+  "id": "git",
+  "kind": "vcs",
+  "apiVersion": 1,
+  "displayName": "Git (worktree isolation)",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "remote": {
+        "type": "string",
+        "default": "origin",
+        "description": "Remote to fetch from and push to"
+      },
+      "branchPrefix": {
+        "type": "string",
+        "default": "pied/",
+        "description": "Prefix for per-agent branches"
+      }
+    }
+  }
+}

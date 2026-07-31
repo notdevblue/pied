@@ -1,0 +1,240 @@
+import type {
+  AgentSnapshot,
+  AgentState,
+  DomainEvent,
+  Origin,
+  PlanSnapshot,
+  StoredEvent,
+  TaskSpec,
+} from '@pied/shared';
+
+/**
+ * Fold the event log into current state.
+ *
+ * Pure and total: same events in, same world out. Replay never validates
+ * transitions — validation happens once, at write time, in the state machine.
+ * Re-checking here would make an old log un-replayable the day a rule changes.
+ */
+
+export interface AgentRecord {
+  agentId: string;
+  planId: string;
+  spec: TaskSpec;
+  state: AgentState;
+  workspaceId?: string;
+  workspaceRoot?: string;
+  workspaceHandle?: Record<string, string>;
+  workspaceReleased: boolean;
+  providerSessionId?: string;
+  changedFiles: string[];
+  pending: PendingRequest[];
+  lastError?: string;
+}
+
+export interface PendingRequest {
+  requestId: string;
+  kind: 'ask' | 'approve';
+  text: string;
+  options?: readonly string[];
+}
+
+export interface PlanRecord {
+  planId: string;
+  origin: Origin;
+  tasks: readonly TaskSpec[];
+  status: 'proposed' | 'approved' | 'rejected';
+  note?: string;
+}
+
+export interface WorldState {
+  readonly agents: Map<string, AgentRecord>;
+  readonly plans: Map<string, PlanRecord>;
+  /** Plugin id -> load outcome. */
+  readonly plugins: Map<string, { kind: string; displayName: string; status: 'loaded' | 'failed'; reason?: string }>;
+  lastSeq: number;
+}
+
+export function emptyWorld(): WorldState {
+  return { agents: new Map(), plans: new Map(), plugins: new Map(), lastSeq: 0 };
+}
+
+export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
+  const e: DomainEvent = stored.event;
+  world.lastSeq = Math.max(world.lastSeq, stored.seq);
+
+  switch (e.type) {
+    case 'plan.proposed':
+      world.plans.set(e.planId, {
+        planId: e.planId,
+        origin: e.origin,
+        tasks: e.tasks,
+        status: 'proposed',
+        ...(e.note === undefined ? {} : { note: e.note }),
+      });
+      break;
+
+    case 'plan.approved': {
+      const p = world.plans.get(e.planId);
+      if (p) p.status = 'approved';
+      break;
+    }
+
+    case 'plan.rejected': {
+      const p = world.plans.get(e.planId);
+      if (p) p.status = 'rejected';
+      break;
+    }
+
+    case 'agent.created':
+      world.agents.set(e.agentId, {
+        agentId: e.agentId,
+        planId: e.planId,
+        spec: e.spec,
+        state: 'PLAN_PROPOSED',
+        workspaceReleased: false,
+        changedFiles: [],
+        pending: [],
+      });
+      break;
+
+    case 'agent.state': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.state = e.to;
+      break;
+    }
+
+    case 'agent.session': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.providerSessionId = e.providerSessionId;
+      break;
+    }
+
+    case 'agent.ask': {
+      const a = world.agents.get(e.agentId);
+      if (a) {
+        a.pending.push({
+          requestId: e.requestId,
+          kind: 'ask',
+          text: e.question,
+          ...(e.options === undefined ? {} : { options: e.options }),
+        });
+      }
+      break;
+    }
+
+    case 'agent.approvalRequested': {
+      const a = world.agents.get(e.agentId);
+      if (a) {
+        a.pending.push({
+          requestId: e.requestId,
+          kind: 'approve',
+          text: `${e.tool} ${JSON.stringify(e.input)}`,
+        });
+      }
+      break;
+    }
+
+    case 'agent.responded': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.pending = a.pending.filter((p) => p.requestId !== e.requestId);
+      break;
+    }
+
+    case 'agent.error': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.lastError = e.message;
+      break;
+    }
+
+    case 'workspace.acquired': {
+      const a = world.agents.get(e.agentId);
+      if (a) {
+        a.workspaceId = e.workspaceId;
+        a.workspaceRoot = e.root;
+        a.workspaceHandle = { ...e.handle };
+        a.workspaceReleased = false;
+      }
+      break;
+    }
+
+    case 'workspace.released': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.workspaceReleased = true;
+      break;
+    }
+
+    case 'publish.requested': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.changedFiles = [...e.changedFiles];
+      break;
+    }
+
+    case 'plugin.loaded':
+      world.plugins.set(e.pluginId, {
+        kind: e.kind,
+        displayName: e.displayName,
+        status: 'loaded',
+      });
+      break;
+
+    case 'plugin.failed':
+      world.plugins.set(e.pluginId, {
+        kind: 'unknown',
+        displayName: e.pluginId,
+        status: 'failed',
+        reason: e.reason,
+      });
+      break;
+
+    // Streaming output, tool traces, guard denials and publish results are
+    // history for the UI to render; they add nothing to derived state.
+    case 'daemon.started':
+    case 'agent.output':
+    case 'agent.tool':
+    case 'guard.denied':
+    case 'publish.approved':
+    case 'publish.completed':
+      break;
+  }
+
+  return world;
+}
+
+export function replay(events: readonly StoredEvent[]): WorldState {
+  const world = emptyWorld();
+  for (const stored of events) applyEvent(world, stored);
+  return world;
+}
+
+export function toAgentSnapshot(a: AgentRecord): AgentSnapshot {
+  return {
+    agentId: a.agentId,
+    planId: a.planId,
+    spec: a.spec,
+    state: a.state,
+    ...(a.workspaceRoot === undefined ? {} : { workspaceRoot: a.workspaceRoot }),
+    ...(a.providerSessionId === undefined ? {} : { providerSessionId: a.providerSessionId }),
+    changedFiles: [...a.changedFiles],
+    pending: a.pending.map((p) => ({
+      requestId: p.requestId,
+      kind: p.kind,
+      text: p.text,
+      ...(p.options === undefined ? {} : { options: p.options }),
+    })),
+  };
+}
+
+export function toPlanSnapshot(p: PlanRecord): PlanSnapshot {
+  return {
+    planId: p.planId,
+    origin: p.origin,
+    tasks: p.tasks,
+    status: p.status,
+    ...(p.note === undefined ? {} : { note: p.note }),
+  };
+}
+
+/** Workspaces still leased — the set that must survive a daemon restart. */
+export function heldLeases(world: WorldState): AgentRecord[] {
+  return [...world.agents.values()].filter((a) => a.workspaceId && !a.workspaceReleased);
+}

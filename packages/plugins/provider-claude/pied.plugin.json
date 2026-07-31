@@ -1,0 +1,17 @@
+{
+  "id": "claude",
+  "kind": "provider",
+  "apiVersion": 1,
+  "displayName": "Claude Code",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "defaultModel": {
+        "type": "string",
+        "description": "Model alias used when a task does not name one (opus, sonnet, haiku, fable)"
+      }
+    }
+  }
+}

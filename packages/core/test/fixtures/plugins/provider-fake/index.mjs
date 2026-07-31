@@ -1,0 +1,182 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+/**
+ * A scriptable provider for tests.
+ *
+ * Exercising the engine against a real coding agent would be slow, costly, and
+ * non-deterministic, so this plugin replays a fixed script of AgentEvents
+ * instead. It is a real plugin loaded through the real loader, so the contract
+ * itself is still under test — only the model is faked.
+ *
+ * The script comes from PIED_FAKE_SCRIPT (JSON array). Step kinds:
+ *   {kind:'session', providerSessionId}
+ *   {kind:'text', text}
+ *   {kind:'ask', question, options?}   -> blocks until respond()
+ *   {kind:'write', path, content}      -> writes a file inside the workspace
+ *   {kind:'bash', command}             -> evaluated against the guard policy
+ *   {kind:'done'}
+ */
+
+class Queue {
+  #items = [];
+  #waiter;
+  #closed = false;
+  push(item) {
+    if (this.#closed) return;
+    if (this.#waiter) {
+      const w = this.#waiter;
+      this.#waiter = undefined;
+      w({ value: item, done: false });
+      return;
+    }
+    this.#items.push(item);
+  }
+  close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    if (this.#waiter) {
+      const w = this.#waiter;
+      this.#waiter = undefined;
+      w({ value: undefined, done: true });
+    }
+  }
+  [Symbol.asyncIterator]() {
+    return {
+      next: () => {
+        const item = this.#items.shift();
+        if (item !== undefined) return Promise.resolve({ value: item, done: false });
+        if (this.#closed) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => {
+          this.#waiter = resolve;
+        });
+      },
+    };
+  }
+}
+
+function loadScript() {
+  const raw = process.env['PIED_FAKE_SCRIPT'];
+  if (!raw) return [{ kind: 'session', providerSessionId: 'fake-session' }, { kind: 'done' }];
+  return JSON.parse(raw);
+}
+
+class FakeSession {
+  constructor(spec) {
+    this.id = spec.agentId;
+    this.events = new Queue();
+    this.spec = spec;
+    this.pending = new Map();
+    this.nextId = 1;
+    void this.#run();
+  }
+
+  async #run() {
+    try {
+      for (const step of loadScript()) {
+        switch (step.kind) {
+          case 'session':
+            this.events.push({ kind: 'session', providerSessionId: step.providerSessionId });
+            break;
+          case 'text':
+            this.events.push({ kind: 'text', text: step.text });
+            break;
+          case 'write': {
+            const target = join(this.spec.cwd, step.path);
+            mkdirSync(dirname(target), { recursive: true });
+            writeFileSync(target, step.content, 'utf8');
+            this.events.push({ kind: 'tool', name: 'Write', input: { path: step.path }, status: 'ok' });
+            break;
+          }
+          case 'bash': {
+            let denied = false;
+            for (const source of this.spec.guard.deniedCommandPatterns) {
+              let re;
+              try {
+                re = new RegExp(source, 'i');
+              } catch {
+                continue;
+              }
+              if (re.test(step.command)) {
+                this.events.push({ kind: 'guardDenied', command: step.command, pattern: source });
+                denied = true;
+                break;
+              }
+            }
+            if (!denied) {
+              this.events.push({
+                kind: 'tool',
+                name: 'Bash',
+                input: { command: step.command },
+                status: 'ok',
+              });
+            }
+            break;
+          }
+          case 'ask': {
+            const requestId = `req-${this.nextId++}`;
+            const answered = new Promise((resolve) => this.pending.set(requestId, resolve));
+            this.events.push({
+              kind: 'ask',
+              requestId,
+              question: step.question,
+              ...(step.options ? { options: step.options } : {}),
+            });
+            const answer = await answered;
+            this.events.push({ kind: 'text', text: `acknowledged: ${answer}` });
+            break;
+          }
+          case 'done':
+            this.events.push({ kind: 'done' });
+            break;
+          default:
+            break;
+        }
+      }
+    } catch (err) {
+      this.events.push({ kind: 'error', message: String(err) });
+    }
+  }
+
+  async send(text) {
+    this.events.push({ kind: 'text', text: `received: ${text}` });
+    this.events.push({ kind: 'done' });
+  }
+
+  async respond(requestId, response) {
+    const resolve = this.pending.get(requestId);
+    if (!resolve) throw new Error(`no pending request ${requestId}`);
+    this.pending.delete(requestId);
+    resolve(response.type === 'answer' ? response.text : response.type);
+  }
+
+  async interrupt() {}
+
+  async close() {
+    for (const [, resolve] of this.pending) resolve('closed');
+    this.pending.clear();
+    this.events.close();
+  }
+}
+
+export default {
+  apiVersion: 1,
+  createAdapter() {
+    return {
+      capabilities: {
+        midRunQuestions: true,
+        toolApproval: true,
+        resume: false,
+        interrupt: true,
+        steer: true,
+        guard: 'native',
+      },
+      async probe() {
+        return { available: true, version: 'fake-1', models: ['fake-model'], issues: [] };
+      },
+      async start(spec) {
+        return new FakeSession(spec);
+      },
+    };
+  },
+};

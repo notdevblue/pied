@@ -1,0 +1,146 @@
+import { AGENT_STATES, COMMAND_POLICY, COMMAND_TYPES } from '@pied/shared';
+
+/**
+ * Machine-readable contracts.
+ *
+ * `pied schema <name>` prints these to stdout so an agent can read the shape of
+ * a config file or a wire message instead of guessing it from prose. The command
+ * surface is derived from COMMAND_POLICY rather than duplicated, so the printed
+ * schema cannot drift from what the bus actually enforces.
+ */
+
+export type SchemaName = 'config' | 'events' | 'protocol' | 'plugin';
+
+export const SCHEMA_NAMES: readonly SchemaName[] = ['config', 'events', 'protocol', 'plugin'];
+
+const CONFIG_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: 'https://pied.dev/schema/config.json',
+  title: 'pied.config.json',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    port: { type: 'integer', default: 4517, description: 'Daemon port on 127.0.0.1' },
+    defaultProvider: { type: 'string', description: 'Provider plugin id used when none is given' },
+    defaultModel: { type: 'string' },
+    mcp: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        allowDirectDispatch: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Let the MCP surface call agent.dispatch directly instead of only proposing a plan. Off by default; pied doctor warns when on.',
+        },
+      },
+    },
+    autoPublish: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        enabled: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Publish without a human approval. Off by default; turning this on gives up the invariant the guard design protects.',
+        },
+      },
+    },
+    plugins: {
+      type: 'object',
+      description: 'Per-plugin config, keyed by plugin id. Validated against each plugin configSchema.',
+      additionalProperties: { type: 'object' },
+    },
+  },
+} as const;
+
+const PLUGIN_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: 'https://pied.dev/schema/plugin.json',
+  title: 'pied.plugin.json',
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'kind', 'apiVersion', 'displayName', 'entry'],
+  properties: {
+    id: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
+    kind: { enum: ['provider', 'vcs', 'extension'] },
+    apiVersion: { type: 'integer', const: 1 },
+    displayName: { type: 'string', minLength: 1 },
+    entry: { type: 'string', minLength: 1, description: 'Module path relative to the plugin dir' },
+    configSchema: { type: 'object', description: 'JSON Schema for this plugin config block' },
+    secrets: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Secret NAMES only — values live in the environment or OS credential store',
+    },
+  },
+} as const;
+
+function eventsSchema(): unknown {
+  return {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'https://pied.dev/schema/events.json',
+    title: 'Pied domain events',
+    description:
+      'Append-only log entries. Agent state is a fold over these; nothing else is authoritative.',
+    type: 'object',
+    required: ['seq', 'at', 'event'],
+    properties: {
+      seq: { type: 'integer', minimum: 1 },
+      at: { type: 'string', format: 'date-time' },
+      event: {
+        type: 'object',
+        required: ['type'],
+        properties: { type: { type: 'string' } },
+      },
+    },
+    $defs: {
+      agentState: { enum: [...AGENT_STATES] },
+    },
+  };
+}
+
+function protocolSchema(): unknown {
+  return {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'https://pied.dev/schema/protocol.json',
+    title: 'Pied command surface',
+    description:
+      'Every surface marshals into one of these commands. Origin is supplied by the transport, never by the payload.',
+    type: 'object',
+    properties: {
+      commands: {
+        type: 'object',
+        properties: Object.fromEntries(
+          COMMAND_TYPES.map((t) => [
+            t,
+            {
+              type: 'object',
+              properties: {
+                origins: { type: 'array', items: { type: 'string' }, const: COMMAND_POLICY[t].origins },
+                humanGate: { type: 'boolean', const: COMMAND_POLICY[t].humanGate },
+                configGated: COMMAND_POLICY[t].configGated
+                  ? { type: 'array', items: { type: 'string' }, const: COMMAND_POLICY[t].configGated }
+                  : { type: 'array', maxItems: 0 },
+              },
+            },
+          ]),
+        ),
+      },
+    },
+  };
+}
+
+export function schemaFor(name: SchemaName): unknown {
+  switch (name) {
+    case 'config':
+      return CONFIG_SCHEMA;
+    case 'plugin':
+      return PLUGIN_SCHEMA;
+    case 'events':
+      return eventsSchema();
+    case 'protocol':
+      return protocolSchema();
+  }
+}

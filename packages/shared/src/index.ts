@@ -1,0 +1,24 @@
+export type { AgentState } from './state.js';
+export { AGENT_STATES, ALLOWED_TRANSITIONS, TERMINAL_STATES, canTransition } from './state.js';
+
+export type { DomainEvent, DomainEventType, Origin, StoredEvent, TaskSpec } from './events.js';
+
+export type {
+  AgentSnapshot,
+  Command,
+  CommandPolicy,
+  CommandResults,
+  CommandType,
+  OriginGateConfig,
+  PlanSnapshot,
+  StatusSnapshot,
+} from './commands.js';
+export {
+  COMMAND_POLICY,
+  COMMAND_TYPES,
+  commandTypesFor,
+  isOriginAllowed,
+} from './commands.js';
+
+export type { ClientMessage, PiedError, ServerMessage } from './wire.js';
+export { DEFAULT_HOST, DEFAULT_PORT } from './wire.js';

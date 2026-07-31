@@ -1,0 +1,7 @@
+{
+  "id": "ext-ok",
+  "kind": "extension",
+  "apiVersion": 1,
+  "displayName": "Well-behaved extension",
+  "entry": "./index.mjs"
+}

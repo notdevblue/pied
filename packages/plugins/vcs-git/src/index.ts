@@ -1,0 +1,257 @@
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  defineVcs,
+  type DoctorCheck,
+  type PluginHostApi,
+  type PublishResult,
+  type ReleaseReason,
+  type Workspace,
+  type WorkspaceCapacity,
+  type WorkspaceProvider,
+} from '@pied/plugin-api';
+import { git, gitOk, gitOut } from './git.js';
+
+/**
+ * Git workspace isolation via `git worktree`.
+ *
+ * Worktrees live under the plugin's own data directory, not inside the repo, so
+ * an agent's scratch space never shows up in the user's `git status`.
+ */
+
+function slug(s: string): string {
+  return s.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'task';
+}
+
+class GitWorkspaceProvider implements WorkspaceProvider {
+  readonly #host: PluginHostApi;
+  readonly #remote: string;
+  readonly #prefix: string;
+
+  constructor(host: PluginHostApi) {
+    this.#host = host;
+    this.#remote = typeof host.config['remote'] === 'string' ? host.config['remote'] : 'origin';
+    this.#prefix =
+      typeof host.config['branchPrefix'] === 'string' ? host.config['branchPrefix'] : 'pied/';
+  }
+
+  get #repo(): string {
+    return this.#host.paths.projectDir;
+  }
+
+  #worktreeRoot(taskId: string): string {
+    return join(this.#host.paths.dataDir, 'worktrees', slug(taskId));
+  }
+
+  async capacity(): Promise<WorkspaceCapacity> {
+    // Worktrees are cheap and unmetered; nothing to ration.
+    return { available: null, total: null };
+  }
+
+  async probe(): Promise<{ available: boolean; issues: readonly DoctorCheck[] }> {
+    const issues: DoctorCheck[] = [];
+    const version = await git(this.#repo, ['--version']);
+    if (version.code !== 0) {
+      issues.push({
+        id: 'vcs.git.binary',
+        status: 'fail',
+        detail: 'the `git` command is not available on PATH',
+        fix: {
+          command: 'winget install --id Git.Git',
+          automatable: false,
+          reason: 'Installing system software is the user’s call.',
+        },
+      });
+      return { available: false, issues };
+    }
+
+    if (!(await gitOk(this.#repo, ['rev-parse', '--is-inside-work-tree']))) {
+      issues.push({
+        id: 'vcs.git.repo',
+        status: 'fail',
+        detail: `${this.#repo} is not a git work tree`,
+        fix: {
+          command: 'git init',
+          automatable: false,
+          reason: 'Creating a repository changes the project layout — confirm with the user first.',
+        },
+      });
+      return { available: false, issues };
+    }
+
+    if (!(await gitOk(this.#repo, ['remote', 'get-url', this.#remote]))) {
+      issues.push({
+        id: 'vcs.git.remote',
+        status: 'warn',
+        detail: `no remote named "${this.#remote}"; publishing will fail until one exists`,
+        fix: {
+          command: `git remote add ${this.#remote} <url>`,
+          automatable: false,
+          reason: 'Only the user knows the correct remote URL.',
+        },
+      });
+    }
+    return { available: true, issues };
+  }
+
+  async acquire(taskId: string): Promise<Workspace> {
+    const branch = `${this.#prefix}${slug(taskId)}`;
+    const root = this.#worktreeRoot(taskId);
+    const baseBranch = await this.#currentBranch();
+
+    // Re-acquiring the same task reuses its worktree rather than failing —
+    // this is the path a restarted daemon takes when it still holds the lease.
+    const existing = await git(this.#repo, ['worktree', 'list', '--porcelain']);
+    if (!existing.stdout.includes(root)) {
+      const add = await git(this.#repo, ['worktree', 'add', '-B', branch, root, 'HEAD']);
+      if (add.code !== 0) {
+        throw new Error(`git worktree add failed: ${add.stderr.trim() || add.stdout.trim()}`);
+      }
+    }
+
+    return { id: branch, root, taskId, handle: { branch, baseBranch, remote: this.#remote } };
+  }
+
+  async #currentBranch(): Promise<string> {
+    const r = await git(this.#repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const name = r.stdout.trim();
+    return r.code === 0 && name && name !== 'HEAD' ? name : 'main';
+  }
+
+  async changedFiles(ws: Workspace): Promise<readonly string[]> {
+    const r = await git(ws.root, ['status', '--porcelain']);
+    if (r.code !== 0) return [];
+    const files: string[] = [];
+    for (const line of r.stdout.split('\n')) {
+      if (line.trim().length === 0) continue;
+      const path = line.slice(3);
+      // Renames come through as "old -> new"; the new path is what changed.
+      const arrow = path.lastIndexOf(' -> ');
+      files.push((arrow >= 0 ? path.slice(arrow + 4) : path).replace(/^"|"$/g, ''));
+    }
+
+    // Anything already committed on this branch also counts as a change to review.
+    const base = ws.handle['baseBranch'] ?? 'main';
+    const committed = await git(ws.root, ['diff', '--name-only', `${base}...HEAD`]);
+    if (committed.code === 0) {
+      for (const f of committed.stdout.split('\n')) {
+        if (f.trim().length > 0 && !files.includes(f.trim())) files.push(f.trim());
+      }
+    }
+    return files;
+  }
+
+  async diff(ws: Workspace, file?: string): Promise<string> {
+    // `add -N` registers untracked files with the index without staging their
+    // content, so a brand-new file shows up in the diff as an addition.
+    await git(ws.root, ['add', '-A', '-N']);
+    const base = ws.handle['baseBranch'] ?? 'main';
+    const args = ['diff', base, '--'];
+    if (file) args.push(file);
+    const r = await git(ws.root, args);
+    return r.code === 0 ? r.stdout : `${r.stdout}\n${r.stderr}`;
+  }
+
+  async syncLatest(ws: Workspace): Promise<{ conflicts: readonly string[] }> {
+    const base = ws.handle['baseBranch'] ?? 'main';
+    const remote = ws.handle['remote'] ?? this.#remote;
+
+    if (await gitOk(ws.root, ['remote', 'get-url', remote])) {
+      await git(ws.root, ['fetch', remote, base]);
+    }
+
+    // Commit anything loose first — rebase refuses to run on a dirty tree, and
+    // losing the agent's in-progress work here would be unrecoverable.
+    if ((await gitOut(ws.root, ['status', '--porcelain'])).length > 0) {
+      await git(ws.root, ['add', '-A']);
+      await git(ws.root, ['commit', '-m', `pied: checkpoint before sync (${ws.taskId})`]);
+    }
+
+    const target = (await gitOk(ws.root, ['rev-parse', '--verify', `${remote}/${base}`]))
+      ? `${remote}/${base}`
+      : base;
+    const rebase = await git(ws.root, ['rebase', target]);
+    if (rebase.code === 0) return { conflicts: [] };
+
+    const unmerged = await git(ws.root, ['diff', '--name-only', '--diff-filter=U']);
+    const conflicts = unmerged.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+    // Leave the rebase in progress on purpose: aborting would discard the
+    // conflict state the user (or the agent) needs in order to resolve it.
+    return { conflicts: conflicts.length > 0 ? conflicts : ['<rebase failed>'] };
+  }
+
+  async publish(ws: Workspace): Promise<PublishResult> {
+    const branch = ws.handle['branch'] ?? ws.id;
+    const remote = ws.handle['remote'] ?? this.#remote;
+
+    if (!(await gitOk(ws.root, ['remote', 'get-url', remote]))) {
+      return { ok: false, detail: `no remote named "${remote}" to push to` };
+    }
+
+    if ((await gitOut(ws.root, ['status', '--porcelain'])).length > 0) {
+      await git(ws.root, ['add', '-A']);
+      const commit = await git(ws.root, ['commit', '-m', `pied: ${ws.taskId}`]);
+      if (commit.code !== 0) {
+        return { ok: false, detail: `commit failed: ${commit.stderr.trim()}` };
+      }
+    }
+
+    const push = await git(ws.root, ['push', '-u', remote, `HEAD:refs/heads/${branch}`]);
+    if (push.code !== 0) {
+      return { ok: false, detail: push.stderr.trim() || push.stdout.trim() || 'push failed' };
+    }
+    const sha = await git(ws.root, ['rev-parse', 'HEAD']);
+    return {
+      ok: true,
+      ref: sha.stdout.trim(),
+      detail: `pushed ${branch} to ${remote}`,
+    };
+  }
+
+  /**
+   * Giving the workspace back.
+   *
+   * A `published` release is verified against the remote before anything is
+   * removed. Trusting the caller here would mean a bug elsewhere could delete a
+   * worktree holding the only copy of an unpushed change.
+   */
+  async release(ws: Workspace, reason: ReleaseReason): Promise<void> {
+    const branch = ws.handle['branch'] ?? ws.id;
+    const remote = ws.handle['remote'] ?? this.#remote;
+
+    if (reason === 'published') {
+      const onRemote = await gitOk(ws.root, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/remotes/${remote}/${branch}`,
+      ]);
+      if (!onRemote) {
+        throw new Error(
+          `refusing to release ${ws.id} as published: ${remote}/${branch} does not exist. ` +
+            `Use reason "discarded" to throw the work away deliberately.`,
+        );
+      }
+    }
+
+    await git(this.#repo, ['worktree', 'remove', '--force', ws.root]);
+    try {
+      rmSync(ws.root, { recursive: true, force: true });
+    } catch {
+      // worktree remove already handled it
+    }
+    if (reason === 'discarded') {
+      await git(this.#repo, ['branch', '-D', branch]);
+    }
+    await git(this.#repo, ['worktree', 'prune']);
+  }
+}
+
+export default defineVcs({
+  async detect(dir: string): Promise<boolean> {
+    return gitOk(dir, ['rev-parse', '--is-inside-work-tree']);
+  },
+  createProvider(host: PluginHostApi): WorkspaceProvider {
+    return new GitWorkspaceProvider(host);
+  },
+});

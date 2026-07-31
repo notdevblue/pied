@@ -1,0 +1,22 @@
+{
+  "name": "@pied/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "pied": "./dist/bin.js"
+  },
+  "main": "./dist/bin.js",
+  "scripts": {
+    "build": "tsc --build"
+  },
+  "dependencies": {
+    "@pied/core": "0.1.0",
+    "@pied/plugin-api": "0.1.0",
+    "@pied/shared": "0.1.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.13"
+  }
+}

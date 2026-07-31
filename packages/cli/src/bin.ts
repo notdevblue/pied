@@ -1,0 +1,322 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import {
+  Daemon,
+  createRuntime,
+  loadConfig,
+  runStandaloneDoctor,
+  schemaFor,
+  type SchemaName,
+} from '@pied/core';
+import type { TaskSpec } from '@pied/shared';
+import { CliError, DaemonClient } from './client.js';
+import { emitError, emitJson, emitLine, renderDoctor, renderStatus } from './output.js';
+
+const HELP = `pied — agent orchestrator
+
+  Every command is non-interactive and accepts --json. Logs go to stderr,
+  payloads to stdout, so \`pied <cmd> --json | jq\` works unfiltered.
+
+setup
+  pied doctor [--json]            diagnose; every problem carries the next command to run
+  pied schema <name>              config | events | protocol | plugin
+  pied plugin list [--json]       loaded and failed plugins
+
+running
+  pied daemon [--port N]          run the daemon in the foreground
+  pied open                       start the daemon if needed and open the browser
+  pied events [--since N] [--json]  dump the event log and exit
+  pied attach [--since N]         stream the event log as JSONL (runs until killed)
+  pied status [--json]            agents, plans, pending questions
+
+work
+  pied dispatch --task "..."      start one agent
+        [--title T] [--provider P] [--model M] [--validate CMD]
+  pied propose --file plan.json   propose a multi-task plan for approval
+  pied approve-plan <planId>      approve a proposal and dispatch its agents
+  pied answer <agentId> <requestId> "<text>"
+  pied allow  <agentId> <requestId>
+  pied deny   <agentId> <requestId> ["<why>"]
+  pied diff   <agentId> [file]
+  pied approve <agentId>          approve the publish (push/submit)
+  pied discard <agentId>
+
+exit codes
+  0 ok   1 error   2 usage   3 doctor found failures
+`;
+
+function webDir(): string | undefined {
+  const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist');
+  return existsSync(dir) ? dir : undefined;
+}
+
+function openBrowser(url: string): void {
+  const cmd =
+    process.platform === 'win32' ? 'cmd' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+  spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+async function main(argv: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    strict: false,
+    options: {
+      json: { type: 'boolean', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
+      port: { type: 'string' },
+      task: { type: 'string' },
+      title: { type: 'string' },
+      provider: { type: 'string' },
+      model: { type: 'string' },
+      validate: { type: 'string' },
+      file: { type: 'string' },
+      since: { type: 'string' },
+      'no-start': { type: 'boolean', default: false },
+    },
+  });
+
+  const cmd = positionals[0];
+  if (!cmd || values['help'] === true) {
+    emitLine(HELP);
+    return cmd ? 0 : 2;
+  }
+
+  const projectDir = process.cwd();
+  const asJson = values['json'] === true;
+  const { config } = loadConfig(projectDir);
+  const port = values['port'] ? Number.parseInt(String(values['port']), 10) : config.port;
+
+  // --- commands that never need a daemon -----------------------------------
+
+  if (cmd === 'schema') {
+    const name = positionals[1] as SchemaName | undefined;
+    const valid: SchemaName[] = ['config', 'events', 'protocol', 'plugin'];
+    if (!name || !valid.includes(name)) {
+      throw new CliError(
+        { code: 'usage', message: `schema name must be one of ${valid.join(' | ')}` },
+        2,
+      );
+    }
+    emitJson(schemaFor(name));
+    return 0;
+  }
+
+  if (cmd === 'doctor') {
+    // Deliberately daemon-free: this is the first thing run on a cold clone.
+    const report = await runStandaloneDoctor(projectDir);
+    if (asJson) emitJson(report);
+    else emitLine(renderDoctor(report));
+    return report.ok ? 0 : 3;
+  }
+
+  if (cmd === 'daemon') {
+    const runtime = await createRuntime({ projectDir });
+    const dir = webDir();
+    const daemon = new Daemon({
+      runtime,
+      port,
+      ...(dir === undefined ? {} : { webDir: dir }),
+    });
+    const { host, port: bound } = await daemon.start();
+    emitLine(`pied daemon on http://${host}:${bound}`);
+    const shutdown = async (): Promise<void> => {
+      await daemon.stop();
+      await runtime.dispose();
+      process.exit(0);
+    };
+    process.on('SIGINT', () => void shutdown());
+    process.on('SIGTERM', () => void shutdown());
+    await new Promise<never>(() => {}); // run until signalled
+  }
+
+  // --- everything below talks to the daemon --------------------------------
+
+  const client = new DaemonClient({
+    port,
+    projectDir,
+    autoStart: values['no-start'] !== true,
+  });
+  await client.connect();
+
+  try {
+    switch (cmd) {
+      case 'open': {
+        const url = `http://127.0.0.1:${port}`;
+        openBrowser(url);
+        emitLine(url);
+        return 0;
+      }
+
+      case 'events': {
+        // One-shot dump that exits. `attach` is the streaming twin; a caller
+        // that wants to read history and move on must not have to kill a pipe.
+        const since = values['since'] ? Number.parseInt(String(values['since']), 10) : 0;
+        const { events } = await client.execute({ type: 'query.events', sinceSeq: since });
+        if (asJson) emitJson(events);
+        else for (const e of events) emitLine(JSON.stringify(e));
+        return 0;
+      }
+
+      case 'attach': {
+        const since = values['since'] ? Number.parseInt(String(values['since']), 10) : 0;
+        await client.streamEvents(since, (e) => emitLine(JSON.stringify(e)));
+        await new Promise<never>(() => {}); // stream until interrupted
+        return 0;
+      }
+
+      case 'status': {
+        const snapshot = await client.execute({ type: 'query.status' });
+        if (asJson) emitJson(snapshot);
+        else emitLine(renderStatus(snapshot));
+        return 0;
+      }
+
+      case 'dispatch': {
+        const instruction = values['task'];
+        if (typeof instruction !== 'string' || instruction.length === 0) {
+          throw new CliError({ code: 'usage', message: '--task is required' }, 2);
+        }
+        const provider = String(values['provider'] ?? config.defaultProvider ?? 'claude');
+        const model = values['model'] ?? config.defaultModel;
+        const task: TaskSpec = {
+          taskId: `t-${Date.now().toString(36)}`,
+          title: String(values['title'] ?? instruction.slice(0, 60)),
+          instruction,
+          provider,
+          ...(model === undefined ? {} : { model: String(model) }),
+          ...(values['validate'] === undefined
+            ? {}
+            : { validateCommand: String(values['validate']) }),
+        };
+        const result = await client.execute({ type: 'agent.dispatch', task });
+        if (asJson) emitJson(result);
+        else emitLine(`dispatched ${result.agentId}`);
+        return 0;
+      }
+
+      case 'propose': {
+        const file = values['file'];
+        if (typeof file !== 'string') {
+          throw new CliError(
+            { code: 'usage', message: '--file <plan.json> is required', hint: 'Run `pied schema protocol` to see the task shape.' },
+            2,
+          );
+        }
+        const { readFileSync } = await import('node:fs');
+        const tasks = JSON.parse(readFileSync(file, 'utf8')) as TaskSpec[];
+        const result = await client.execute({ type: 'plan.propose', tasks });
+        if (asJson) emitJson(result);
+        else emitLine(`proposed ${result.planId} — approve with: pied approve-plan ${result.planId}`);
+        return 0;
+      }
+
+      case 'approve-plan': {
+        const planId = requireArg(positionals[1], 'planId');
+        const result = await client.execute({ type: 'plan.approve', planId });
+        if (asJson) emitJson(result);
+        else emitLine(`dispatched ${result.agentIds.length} agent(s)`);
+        return 0;
+      }
+
+      case 'answer': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        const requestId = requireArg(positionals[2], 'requestId');
+        const text = requireArg(positionals[3], 'text');
+        await client.execute({ type: 'agent.answer', agentId, requestId, text });
+        if (asJson) emitJson({ ok: true });
+        return 0;
+      }
+
+      case 'allow':
+      case 'deny': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        const requestId = requireArg(positionals[2], 'requestId');
+        await client.execute({
+          type: 'agent.respondTool',
+          agentId,
+          requestId,
+          decision: cmd === 'allow' ? 'approve' : 'deny',
+          ...(positionals[3] === undefined ? {} : { message: positionals[3] }),
+        });
+        if (asJson) emitJson({ ok: true });
+        return 0;
+      }
+
+      case 'diff': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        const result = await client.execute({
+          type: 'query.diff',
+          agentId,
+          ...(positionals[2] === undefined ? {} : { file: positionals[2] }),
+        });
+        if (asJson) emitJson(result);
+        else emitLine(result.diff);
+        return 0;
+      }
+
+      case 'approve': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        const result = await client.execute({ type: 'publish.approve', agentId });
+        if (asJson) emitJson(result);
+        else emitLine(result.ok ? `published: ${result.detail}` : `publish failed: ${result.detail}`);
+        return result.ok ? 0 : 1;
+      }
+
+      case 'discard': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        await client.execute({ type: 'agent.discard', agentId });
+        if (asJson) emitJson({ ok: true });
+        return 0;
+      }
+
+      case 'plugin': {
+        if (positionals[1] !== 'list') {
+          throw new CliError({ code: 'usage', message: 'usage: pied plugin list' }, 2);
+        }
+        const result = await client.execute({ type: 'plugin.list' });
+        if (asJson) emitJson(result);
+        else {
+          for (const p of result.plugins) {
+            emitLine(
+              `${p.status === 'loaded' ? 'ok  ' : 'FAIL'}  ${p.id}  (${p.kind})  ${p.displayName}${
+                p.reason ? `\n      ${p.reason}` : ''
+              }`,
+            );
+          }
+        }
+        return 0;
+      }
+
+      default:
+        throw new CliError({ code: 'usage', message: `unknown command "${cmd}"` }, 2);
+    }
+  } finally {
+    client.close();
+  }
+}
+
+function requireArg(v: string | undefined, name: string): string {
+  if (v === undefined || v.length === 0) {
+    throw new CliError({ code: 'usage', message: `<${name}> is required` }, 2);
+  }
+  return v;
+}
+
+// Set exitCode and let the loop drain rather than calling process.exit().
+// Exiting while the WebSocket is mid-close trips a libuv assertion on Windows
+// (`!(handle->flags & UV_HANDLE_CLOSING)`), which prints a crash over otherwise
+// correct output. Long-running commands (`daemon`, `attach`) never resolve, so
+// they are unaffected.
+main(process.argv.slice(2))
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((err: unknown) => {
+    process.exitCode = emitError(err);
+  });

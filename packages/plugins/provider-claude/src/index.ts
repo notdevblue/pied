@@ -1,0 +1,412 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import type {
+  HookJSONOutput,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
+} from '@anthropic-ai/claude-agent-sdk';
+import {
+  defineProvider,
+  type AgentAdapter,
+  type AgentEvent,
+  type AgentSession,
+  type AgentSpec,
+  type DoctorCheck,
+  type GuardPolicy,
+  type PluginHostApi,
+  type ProbeResult,
+  type UserResponse,
+} from '@pied/plugin-api';
+import { AsyncQueue } from './queue.js';
+
+/**
+ * Claude Code provider, built on @anthropic-ai/claude-agent-sdk.
+ *
+ * Two things make this the richest adapter Pied has:
+ *
+ *  - `canUseTool` gives a real mid-run question channel. The SDK routes the
+ *    AskUserQuestion tool through it, so "agent asks -> tab shows it -> user
+ *    answers -> agent continues" is one callback rather than screen-scraping.
+ *  - Streaming input mode keeps the session open, which is what `send`,
+ *    `interrupt`, and post-rebase re-validation need.
+ *
+ * The publish guard is installed as a PreToolUse hook rather than only as a
+ * `disallowedTools` entry. A deny list matches tool names, so it cannot see
+ * `cd sub && git push`, and `canUseTool` is skipped entirely for tools that
+ * project settings have already allowed. The hook runs either way.
+ */
+
+const KNOWN_MODELS = ['fable', 'opus', 'sonnet', 'haiku'];
+
+function compilePatterns(policy: GuardPolicy): { re: RegExp; source: string }[] {
+  const out: { re: RegExp; source: string }[] = [];
+  for (const source of policy.deniedCommandPatterns) {
+    try {
+      out.push({ re: new RegExp(source, 'i'), source });
+    } catch {
+      // A malformed pattern is skipped rather than disabling the whole guard.
+    }
+  }
+  return out;
+}
+
+function commandOf(input: unknown): string | undefined {
+  if (typeof input !== 'object' || input === null) return undefined;
+  const cmd = (input as { command?: unknown }).command;
+  return typeof cmd === 'string' ? cmd : undefined;
+}
+
+interface ParsedQuestion {
+  readonly question: string;
+  readonly options: string[];
+}
+
+/**
+ * Pull the human-readable question out of an AskUserQuestion input.
+ *
+ * The tool's real shape is `{questions:[{question, header, options:[{label,
+ * description}]}]}` — nested, and with options as objects rather than strings.
+ * Rendering the raw input would put a wall of JSON in front of the user, so this
+ * flattens it, and falls back to the serialized input only if the shape ever
+ * changes underneath us.
+ */
+function parseAskInput(input: Record<string, unknown>): ParsedQuestion {
+  const list = input['questions'];
+  const first = Array.isArray(list) ? (list[0] as Record<string, unknown> | undefined) : undefined;
+
+  const question =
+    typeof first?.['question'] === 'string'
+      ? (first['question'] as string)
+      : typeof input['question'] === 'string'
+        ? (input['question'] as string)
+        : JSON.stringify(input);
+
+  const rawOptions = first?.['options'] ?? input['options'];
+  const options = Array.isArray(rawOptions)
+    ? rawOptions.map((o) => {
+        if (typeof o === 'string') return o;
+        const label = (o as Record<string, unknown>)?.['label'];
+        return typeof label === 'string' ? label : String(o);
+      })
+    : [];
+
+  return { question, options };
+}
+
+class ClaudeSession implements AgentSession {
+  readonly id: string;
+  readonly events = new AsyncQueue<AgentEvent>();
+
+  readonly #input = new AsyncQueue<SDKUserMessage>();
+  readonly #pending = new Map<string, (r: PermissionResult) => void>();
+  /** Original AskUserQuestion inputs, needed to shape the answer correctly. */
+  readonly #asks = new Map<string, { input: Record<string, unknown>; question: string }>();
+  readonly #guard: { re: RegExp; source: string }[];
+  readonly #query: Query;
+  #sessionId = '';
+  #closed = false;
+
+  constructor(spec: AgentSpec, host: PluginHostApi) {
+    this.id = spec.agentId;
+    this.#guard = compilePatterns(spec.guard);
+
+    this.#input.push(this.#userMessage(spec.task));
+
+    this.#query = query({
+      prompt: this.#input,
+      options: {
+        cwd: spec.cwd,
+        ...(spec.model === undefined ? {} : { model: spec.model }),
+        ...(spec.resume === undefined ? {} : { resume: spec.resume.providerSessionId }),
+        // Project settings may add CLAUDE.md and allow-rules, which is useful.
+        // They cannot weaken the guard: the PreToolUse hook below runs even for
+        // a tool the settings pre-approved.
+        settingSources: ['project'],
+        // The workspace *is* the isolation: the agent has its own worktree and
+        // cannot write outside it, so prompting on every file edit only trains
+        // the user to click through. Observed on a real run — a one-file task
+        // needed four approvals before this was changed. Bash and other tools
+        // still reach canUseTool, and the PreToolUse guard runs regardless of
+        // permission mode, so publish stays blocked.
+        permissionMode: 'acceptEdits',
+        disallowedTools: [
+          'Bash(git push:*)',
+          'Bash(p4 submit:*)',
+          'Bash(p4 shelve:*)',
+          'Bash(gh pr create:*)',
+        ],
+        hooks: {
+          PreToolUse: [{ hooks: [async (input) => this.#preToolUse(input)] }],
+        },
+        canUseTool: async (toolName, input) => this.#canUseTool(toolName, input),
+        stderr: (data: string) => host.logger.debug('claude stderr', { data: data.slice(0, 500) }),
+      },
+    });
+
+    void this.#pump();
+  }
+
+  #userMessage(text: string): SDKUserMessage {
+    return {
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+      session_id: this.#sessionId,
+    } as SDKUserMessage;
+  }
+
+  /**
+   * Layer 2 of the publish gate, inside the worker's own session.
+   *
+   * Returning a `deny` decision here also tells the model *why*, so it stops
+   * retrying variations and reports back instead.
+   */
+  async #preToolUse(input: unknown): Promise<HookJSONOutput> {
+    const hook = input as { tool_name?: string; tool_input?: unknown };
+    const command = commandOf(hook.tool_input);
+    if (!command) return { continue: true };
+
+    for (const { re, source } of this.#guard) {
+      if (re.test(command)) {
+        this.events.push({ kind: 'guardDenied', command, pattern: source });
+        return {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason:
+              'Publishing is gated on explicit user approval in Pied. Do not attempt to push, ' +
+              'submit, or open a PR. Finish the change, then report — the user approves the publish.',
+          },
+        };
+      }
+    }
+    return { continue: true };
+  }
+
+  /**
+   * Interactive permission and question channel.
+   *
+   * AskUserQuestion is surfaced as an `ask` (the tab renders a question with
+   * options); anything else is an `approve` (the tab renders a permission
+   * prompt). Both park here until the core calls `respond`.
+   */
+  async #canUseTool(toolName: string, input: Record<string, unknown>): Promise<PermissionResult> {
+    const command = commandOf(input);
+    if (command) {
+      for (const { re, source } of this.#guard) {
+        if (re.test(command)) {
+          this.events.push({ kind: 'guardDenied', command, pattern: source });
+          return {
+            behavior: 'deny',
+            message:
+              'Publishing is gated on explicit user approval in Pied. Finish the change and report.',
+          };
+        }
+      }
+    }
+
+    const requestId = randomUUID();
+    const decision = new Promise<PermissionResult>((resolve) => {
+      this.#pending.set(requestId, resolve);
+    });
+
+    if (toolName === 'AskUserQuestion') {
+      const parsed = parseAskInput(input);
+      // Keep the original input: the answer has to be handed back inside it,
+      // keyed by the question text, not as a loose field.
+      this.#asks.set(requestId, { input, question: parsed.question });
+      this.events.push({
+        kind: 'ask',
+        requestId,
+        question: parsed.question,
+        ...(parsed.options.length === 0 ? {} : { options: parsed.options }),
+      });
+    } else {
+      this.events.push({ kind: 'approve', requestId, tool: toolName, input });
+    }
+
+    return decision;
+  }
+
+  async #pump(): Promise<void> {
+    try {
+      for await (const msg of this.#query as AsyncIterable<SDKMessage>) {
+        this.#onMessage(msg);
+      }
+      this.events.push({ kind: 'done' });
+    } catch (err) {
+      this.events.push({
+        kind: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      this.events.close();
+    }
+  }
+
+  #onMessage(msg: SDKMessage): void {
+    switch (msg.type) {
+      case 'system':
+        if (msg.subtype === 'init' && msg.session_id && msg.session_id !== this.#sessionId) {
+          this.#sessionId = msg.session_id;
+          // Emitted early and on purpose: without it a daemon restart cannot
+          // re-attach and the agent is orphaned.
+          this.events.push({ kind: 'session', providerSessionId: msg.session_id });
+        }
+        break;
+
+      case 'assistant': {
+        for (const block of msg.message.content) {
+          if (typeof block === 'string') {
+            this.events.push({ kind: 'text', text: block });
+          } else if (block.type === 'text') {
+            this.events.push({ kind: 'text', text: block.text });
+          } else if (block.type === 'thinking') {
+            this.events.push({ kind: 'thinking', text: block.thinking });
+          } else if (block.type === 'tool_use') {
+            this.events.push({
+              kind: 'tool',
+              name: block.name,
+              input: block.input,
+              status: 'start',
+            });
+          }
+        }
+        break;
+      }
+
+      case 'result': {
+        const usage =
+          msg.subtype === 'success'
+            ? {
+                inputTokens: msg.usage?.input_tokens,
+                outputTokens: msg.usage?.output_tokens,
+                costUsd: msg.total_cost_usd,
+              }
+            : undefined;
+        this.events.push({ kind: 'done', ...(usage === undefined ? {} : { usage }) });
+        break;
+      }
+
+      default:
+        // stream_event / status / hook_response and friends carry no state Pied
+        // needs; the assistant and result messages are the authoritative record.
+        break;
+    }
+  }
+
+  async send(text: string): Promise<void> {
+    if (this.#closed) throw new Error('session is closed');
+    this.#input.push(this.#userMessage(text));
+  }
+
+  async respond(requestId: string, response: UserResponse): Promise<void> {
+    const resolve = this.#pending.get(requestId);
+    if (!resolve) throw new Error(`no pending request ${requestId}`);
+    this.#pending.delete(requestId);
+
+    switch (response.type) {
+      case 'approve':
+        resolve({ behavior: 'allow', updatedInput: {} });
+        break;
+      case 'deny':
+        resolve({
+          behavior: 'deny',
+          message: response.message ?? 'The user declined this action.',
+        });
+        break;
+      case 'answer': {
+        // AskUserQuestion expects the answer inside its own input, keyed by the
+        // question text — the tool's `answers` map. Returning a bare
+        // `{answer: "..."}` would be allowed but carry nothing the model reads.
+        const ask = this.#asks.get(requestId);
+        this.#asks.delete(requestId);
+        const updatedInput: Record<string, unknown> = ask
+          ? { ...ask.input, answers: { [ask.question]: response.text } }
+          : { answers: { answer: response.text } };
+        resolve({ behavior: 'allow', updatedInput });
+        break;
+      }
+    }
+  }
+
+  async interrupt(): Promise<void> {
+    await this.#query.interrupt();
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    // Unblock anything still waiting on a decision, or the SDK never returns.
+    for (const [, resolve] of this.#pending) {
+      resolve({ behavior: 'deny', message: 'Pied closed this session.' });
+    }
+    this.#pending.clear();
+    this.#asks.clear();
+    this.#input.close();
+    this.events.close();
+  }
+}
+
+class ClaudeAdapter implements AgentAdapter {
+  readonly capabilities = {
+    midRunQuestions: true,
+    toolApproval: true,
+    resume: true,
+    interrupt: true,
+    steer: true,
+    guard: 'native',
+  } as const;
+
+  readonly #host: PluginHostApi;
+
+  constructor(host: PluginHostApi) {
+    this.#host = host;
+  }
+
+  async probe(): Promise<ProbeResult> {
+    const issues: DoctorCheck[] = [];
+    const version = await new Promise<string | null>((resolve) => {
+      execFile('claude', ['--version'], { windowsHide: true }, (err, stdout) => {
+        resolve(err ? null : stdout.trim());
+      });
+    });
+
+    if (version === null) {
+      issues.push({
+        id: 'provider.claude.cli',
+        status: 'fail',
+        detail: 'the `claude` command is not on PATH',
+        fix: {
+          command: 'npm install -g @anthropic-ai/claude-code',
+          automatable: false,
+          reason: 'Installing global software is the user’s call.',
+        },
+      });
+      return { available: false, models: KNOWN_MODELS, issues };
+    }
+
+    // Authentication cannot be probed without spending a request, and fixing it
+    // needs a browser. Surface it as guidance rather than pretending to check.
+    issues.push({
+      id: 'provider.claude.auth',
+      status: 'pass',
+      detail: 'if dispatch fails with an auth error, run `claude` once interactively to log in',
+    });
+
+    return { available: true, version, models: KNOWN_MODELS, issues };
+  }
+
+  async start(spec: AgentSpec): Promise<AgentSession> {
+    return new ClaudeSession(spec, this.#host);
+  }
+}
+
+export default defineProvider({
+  createAdapter(host: PluginHostApi): AgentAdapter {
+    return new ClaudeAdapter(host);
+  },
+});

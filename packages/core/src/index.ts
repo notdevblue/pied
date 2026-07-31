@@ -1,0 +1,55 @@
+export { EventLog, type Clock, type EventListener, type EventLogOptions } from './eventlog.js';
+export {
+  applyEvent,
+  emptyWorld,
+  heldLeases,
+  replay,
+  toAgentSnapshot,
+  toPlanSnapshot,
+  type AgentRecord,
+  type PendingRequest,
+  type PlanRecord,
+  type WorldState,
+} from './projection.js';
+
+export { MANIFEST_FILENAME, parseManifest, type ManifestResult } from './plugins/manifest.js';
+export {
+  loadPlugins,
+  type FailedPlugin,
+  type LoadResult,
+  type LoadedPlugin,
+} from './plugins/loader.js';
+export {
+  PluginRegistry,
+  type McpContribution,
+  type PluginStatus,
+  type RegistryDeps,
+  type ToolContribution,
+} from './plugins/registry.js';
+
+export {
+  DEFAULT_DENY_PATTERNS,
+  buildGuardPolicy,
+  evaluateCommand,
+  evaluateWrite,
+  isPathInside,
+  type GuardVerdict,
+} from './publish/guard.js';
+export { findStaleAgents, intersects, type StaleAgent } from './publish/overlap.js';
+
+export { Engine, EngineError, type EngineOptions } from './engine.js';
+export { CommandBus, toPiedError } from './bus.js';
+export { runDoctor, type DoctorDeps } from './doctor/index.js';
+export { runStandaloneDoctor } from './doctor/standalone.js';
+export { DEFAULT_CONFIG, loadConfig, type ConfigLoadResult, type PiedConfig } from './config.js';
+export { createLogger, silentLogger, type LogLevel } from './logger.js';
+export {
+  bundledPluginsDir,
+  configFile,
+  eventLogFile,
+  piedHome,
+  pluginSearchDirs,
+} from './paths.js';
+export { schemaFor, type SchemaName } from './schema/index.js';
+export { Daemon, ensureToken, tokenPath, type DaemonOptions } from './daemon.js';
+export { createRuntime, type Runtime, type RuntimeOptions } from './runtime.js';

@@ -1,0 +1,61 @@
+import type { DoctorCheck } from './doctor.js';
+
+export interface Workspace {
+  /** Stable id assigned by the provider (branch name, client name, pool slot). */
+  readonly id: string;
+  /** Absolute path the agent works in. */
+  readonly root: string;
+  /** Pied task this workspace is leased to. */
+  readonly taskId: string;
+  /**
+   * Provider-specific handle the core stores verbatim and hands back on later
+   * calls — a git branch, a Perforce changelist number, a pool slot index.
+   */
+  readonly handle: Readonly<Record<string, string>>;
+}
+
+export interface PublishResult {
+  readonly ok: boolean;
+  /** Commit sha, changelist number, etc. */
+  readonly ref?: string;
+  readonly detail: string;
+}
+
+/**
+ * `null` on both fields means unbounded — git can make worktrees all day. A
+ * fixed pool (Perforce) reports real numbers, and the orchestrator feeds
+ * `available` into plan proposals so a five-agent plan against four workspaces
+ * says so up front instead of discovering it at dispatch.
+ */
+export interface WorkspaceCapacity {
+  readonly available: number | null;
+  readonly total: number | null;
+}
+
+/**
+ * Why a workspace is being given back.
+ *
+ * There is deliberately no `crashed` or `restart` reason. Work that was never
+ * published and was not explicitly discarded by the user MUST keep its lease so
+ * the change can still be recovered — see the ORPHANED agent state.
+ */
+export type ReleaseReason = 'published' | 'discarded';
+
+export interface WorkspaceProvider {
+  capacity(): Promise<WorkspaceCapacity>;
+  acquire(taskId: string): Promise<Workspace>;
+  /** Paths relative to `workspace.root`, POSIX separators. */
+  changedFiles(ws: Workspace): Promise<readonly string[]>;
+  diff(ws: Workspace, file?: string): Promise<string>;
+  /** Pull the latest upstream state. Unresolved paths come back in `conflicts`. */
+  syncLatest(ws: Workspace): Promise<{ readonly conflicts: readonly string[] }>;
+  /**
+   * Push / submit. Called ONLY by the core's PublishGate after a human approval
+   * event exists in the log. Never expose this to an LLM tool surface.
+   */
+  publish(ws: Workspace): Promise<PublishResult>;
+  /** Must reject a `published` release when nothing was actually published. */
+  release(ws: Workspace, reason: ReleaseReason): Promise<void>;
+  /** Must not throw. */
+  probe(): Promise<{ readonly available: boolean; readonly issues: readonly DoctorCheck[] }>;
+}

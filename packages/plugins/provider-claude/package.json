@@ -1,0 +1,14 @@
+{
+  "name": "@pied/provider-claude",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc --build"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.1.0",
+    "@pied/plugin-api": "0.1.0"
+  }
+}

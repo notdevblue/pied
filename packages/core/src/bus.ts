@@ -1,0 +1,113 @@
+import {
+  isOriginAllowed,
+  type Command,
+  type CommandResults,
+  type Origin,
+  type PiedError,
+} from '@pied/shared';
+import type { PiedConfig } from './config.js';
+import { Engine, EngineError } from './engine.js';
+
+/**
+ * The single entry point for every surface.
+ *
+ * The web socket handler, the CLI, and the MCP server all build a `Command` and
+ * call `execute`. None of them may contain behavior of their own — if a rule
+ * lives in a surface it exists in one surface and not the others, which is
+ * exactly how a headless run and a browser run drift apart.
+ *
+ * Origin policy is enforced here and nowhere else, so `COMMAND_POLICY` is the
+ * only thing a reader has to audit to know what an external AI can do. Origin is
+ * a parameter rather than a field on the command so a caller cannot forge it,
+ * and rather than instance state so two concurrent dispatches from different
+ * surfaces cannot clobber each other.
+ */
+export class CommandBus {
+  readonly #engine: Engine;
+  readonly #config: PiedConfig;
+
+  constructor(engine: Engine, config: PiedConfig) {
+    this.#engine = engine;
+    this.#config = config;
+  }
+
+  async execute<C extends Command>(command: C, origin: Origin): Promise<CommandResults[C['type']]> {
+    if (
+      !isOriginAllowed(command.type, origin, {
+        mcpAllowDirectDispatch: this.#config.mcp.allowDirectDispatch,
+      })
+    ) {
+      throw new EngineError(
+        'origin.forbidden',
+        `"${command.type}" is not available to the ${origin} surface`,
+        origin === 'mcp'
+          ? 'Approvals and direct dispatch are reserved for a person. Use plan.propose and let the user approve it in the browser or with `pied approve-plan`.'
+          : undefined,
+      );
+    }
+    // One cast at the boundary: the switch returns the matching member of
+    // CommandResults per command type, which TS cannot prove structurally.
+    return (await this.#run(command, origin)) as CommandResults[C['type']];
+  }
+
+  async #run(command: Command, origin: Origin): Promise<unknown> {
+    const engine = this.#engine;
+    switch (command.type) {
+      case 'plan.propose':
+        return engine.proposePlan(command.tasks, origin, command.note);
+      case 'plan.approve':
+        return engine.approvePlan(command.planId, origin);
+      case 'plan.reject':
+        return engine.rejectPlan(command.planId, origin, command.reason);
+      case 'agent.dispatch':
+        return engine.dispatch(command.task, origin);
+      case 'agent.answer':
+        await engine.answer(command.agentId, command.requestId, command.text, origin);
+        return { ok: true } as const;
+      case 'agent.respondTool':
+        await engine.respondTool(
+          command.agentId,
+          command.requestId,
+          command.decision,
+          origin,
+          command.message,
+        );
+        return { ok: true } as const;
+      case 'agent.interrupt':
+        await engine.interrupt(command.agentId);
+        return { ok: true } as const;
+      case 'agent.discard':
+        await engine.discard(command.agentId);
+        return { ok: true } as const;
+      case 'publish.request':
+        await engine.requestPublish(command.agentId);
+        return { ok: true } as const;
+      case 'publish.approve':
+        return engine.approvePublish(command.agentId, origin);
+      case 'query.status':
+        return engine.status();
+      case 'query.diff':
+        return { diff: await engine.diff(command.agentId, command.file) };
+      case 'query.events':
+        return { events: engine.events(command.sinceSeq ?? 0) };
+      case 'doctor.run':
+        return engine.doctor();
+      case 'plugin.list':
+        return engine.pluginList();
+    }
+  }
+}
+
+export function toPiedError(err: unknown): PiedError {
+  if (err instanceof EngineError) {
+    return {
+      code: err.code,
+      message: err.message,
+      ...(err.hint === undefined ? {} : { hint: err.hint }),
+    };
+  }
+  return {
+    code: 'internal',
+    message: err instanceof Error ? err.message : String(err),
+  };
+}
