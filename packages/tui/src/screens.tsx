@@ -8,6 +8,7 @@ import { CARET, fit, visibleSlice, wrap } from './model.js';
 import { usePalette } from './palette.js';
 import { SPINNER, STATE_LOOK, categoryStyle, toneStyle, type Palette } from './theme.js';
 import type { Draft } from './input.js';
+import type { ComposeState } from './compose.js';
 
 /**
  * Three screens, each with one obvious thing to do.
@@ -672,5 +673,100 @@ function Column({
         );
       })}
     </Box>
+  );
+}
+
+/**
+ * The plan composer.
+ *
+ * Two fields, and the arrows say which one you are in. It is reached by name
+ * (`/new`) rather than by a chord, because a key that is not printed anywhere
+ * is a key nobody finds.
+ */
+export function ComposeScreen({
+  state,
+  project,
+  cols,
+  rows,
+}: {
+  state: ComposeState;
+  project: string;
+  cols: number;
+  rows: number;
+}) {
+  const p = usePalette();
+  const width = cols - 2;
+  const inner = width - 2;
+
+  const before = state.request.value.slice(0, state.request.cursor);
+  const after = state.request.value.slice(state.request.cursor);
+  const lines = wrap(`${before}${CARET}${after}`, inner);
+  // Everything else on this screen is a fixed row, so the box takes the rest.
+  const boxHeight = Math.max(3, Math.min(lines.length + 2, rows - 9));
+
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Box>
+        <Text bold>new plan</Text>
+        <Text>{`  ${project}`}</Text>
+        <Box flexGrow={1} />
+        <Text color={p.muted}>esc cancel</Text>
+      </Box>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+
+      <Box>
+        <Text color={state.field === 'model' ? p.accent : p.muted} bold={state.field === 'model'}>
+          {`${state.field === 'model' ? '▸' : ' '} model    `}
+        </Text>
+        {state.model.length > 0 ? (
+          <Text>{state.model}</Text>
+        ) : (
+          <Text color={p.muted}>provider default</Text>
+        )}
+        {state.field === 'model' && <Text inverse> </Text>}
+      </Box>
+      <Box>
+        <Text
+          color={state.field === 'request' ? p.accent : p.muted}
+          bold={state.field === 'request'}
+        >
+          {`${state.field === 'request' ? '▸' : ' '} request`}
+        </Text>
+      </Box>
+
+      <Box
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={state.field === 'request' ? p.accent : p.muted}
+        height={boxHeight}
+        width={width}
+      >
+        {lines.map((l, i) => (
+          <ComposeLine key={i} line={l} focused={state.field === 'request'} />
+        ))}
+      </Box>
+
+      <Text color={p.muted}>
+        {fit(
+          'The orchestrator reads this project read-only and comes back with a plan you approve.',
+          width,
+        )}
+      </Text>
+      <Box flexGrow={1} />
+      <Text>↑↓ field · ←→ move · ctrl+j newline · ⏎ send · esc cancel</Text>
+    </Box>
+  );
+}
+
+function ComposeLine({ line, focused }: { line: string; focused: boolean }) {
+  const at = line.indexOf(CARET);
+  if (at === -1) return <Text>{line}</Text>;
+  const after = line.slice(at + 1);
+  return (
+    <Text>
+      {line.slice(0, at)}
+      <Text inverse={focused}>{after.slice(0, 1) || ' '}</Text>
+      {after.slice(1)}
+    </Text>
   );
 }

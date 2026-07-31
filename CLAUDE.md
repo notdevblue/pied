@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 206 tests, no network, no real model calls
+npm test                 # 217 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal
@@ -148,6 +148,11 @@ packages/
   would still replay a discarded agent holding live prompts, so the fold drops
   them too. That is a derivation rule, not transition validation — replay still
   never re-checks a transition.
+- **The plan composer's arrows are split by axis, not by field.** `↑↓` change
+  which field has focus and `←→` move inside the text, everywhere on that
+  screen. It costs line-by-line movement in the request box — the cursor is an
+  index into one string, so `←→` cross a newline like any other character — and
+  buys arrows that mean one thing regardless of which box you are in.
 - **A project's screen is a conversation, not a dashboard.** The feed carries
   what a person would say out loud — a request, a proposal, a question, a
   refusal, a publish — and every tool call and thinking block stays behind

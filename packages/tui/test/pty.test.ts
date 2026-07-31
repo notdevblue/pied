@@ -193,6 +193,7 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
   }
   const ESC = String.fromCharCode(27);
   const DOWN = `${ESC}[B`;
+  const UP = `${ESC}[A`;
 
   it('opens on the project list and says what the keys are', async () => {
     const t = await open();
@@ -264,6 +265,38 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       await t.type('/');
       expect(t.text()).toContain('/agents');
       expect(t.text()).toContain('/theme');
+    } finally {
+      t.child.kill();
+    }
+  }, 60_000);
+
+  /**
+   * The composer's arrows, in a terminal.
+   *
+   * `↑↓` for the field and `←→` for the text is the sort of split that reads
+   * fine in a keymap and can still be wrong once a real terminal is decoding
+   * the escape sequences.
+   */
+  it('opens the plan composer and moves between its fields with the arrows', async () => {
+    const t = await open();
+    try {
+      await t.press(ENTER);
+      await t.type('/new');
+      await t.press(ENTER);
+      expect(t.text()).toContain('new plan');
+      expect(t.text()).toContain('↑↓ field');
+
+      await t.type('fix the redirect');
+      await t.press(UP);
+      await t.type('sonnet');
+      const onModel = t.text();
+      expect(onModel).toContain('▸ model');
+      expect(onModel).toContain('sonnet');
+      // The request survived the trip to the other field and back.
+      await t.press(DOWN);
+      const onRequest = t.text();
+      expect(onRequest).toContain('▸ request');
+      expect(onRequest).toContain('fix the redirect');
     } finally {
       t.child.kill();
     }

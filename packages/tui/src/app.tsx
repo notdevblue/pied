@@ -12,10 +12,12 @@ import {
   columnsFor,
   startAt,
 } from './browse.js';
+import { type ComposeState, composeKey, startCompose } from './compose.js';
 import {
   AgentPicker,
   AgentScreen,
   BrowseScreen,
+  ComposeScreen,
   ProjectScreen,
   ProjectsScreen,
   type Choice,
@@ -38,6 +40,7 @@ import { type TuiSettings, saveSettings } from './settings.js';
 type Screen =
   | { kind: 'projects' }
   | { kind: 'browse'; state: BrowseState }
+  | { kind: 'compose'; dir: string; state: ComposeState }
   | { kind: 'project'; dir: string }
   | { kind: 'agents'; dir: string }
   | { kind: 'agent'; dir: string; agentId: string }
@@ -55,6 +58,7 @@ export interface SlashCommand {
 }
 
 export const COMMANDS: readonly SlashCommand[] = [
+  { name: '/new', help: 'a plan request with the model to use' },
   { name: '/agents', help: 'every agent here, and its full transcript' },
   { name: '/projects', help: 'switch to another project' },
   { name: '/system', help: 'plugins and doctor' },
@@ -125,6 +129,7 @@ export function App({
   const [error, setError] = useState<string | undefined>(undefined);
   const [tick, setTick] = useState(0);
   const quitArmed = useRef(false);
+  const [lastModel, setLastModel] = useState('');
 
   const projects = fleet.projects;
   const dir = 'dir' in screen ? screen.dir : undefined;
@@ -343,6 +348,10 @@ export function App({
   const runCommand = (at: string, text: string): void => {
     const name = text.split(/\s+/)[0] ?? '';
     switch (name) {
+      case '/new':
+        // Carries the last model forward: choosing one for a run usually means
+        // the next run wants it too.
+        return setScreen({ kind: 'compose', dir: at, state: startCompose(lastModel) });
       case '/agents':
         setListCursor(0);
         return setScreen({ kind: 'agents', dir: at });
@@ -405,6 +414,22 @@ export function App({
         if (chosen) openProject(chosen.entry.dir);
       }
       return;
+    }
+
+    if (screen.kind === 'compose') {
+      const action = composeKey(screen.state, input, key);
+      if (action.kind === 'ignore') return;
+      if (action.kind === 'cancel') return setScreen({ kind: 'project', dir: screen.dir });
+      if (action.kind === 'state') {
+        return setScreen({ kind: 'compose', dir: screen.dir, state: action.state });
+      }
+      setLastModel(action.model);
+      setScreen({ kind: 'project', dir: screen.dir });
+      return exec(screen.dir, {
+        type: 'plan.request',
+        request: action.request,
+        ...(action.model.length === 0 ? {} : { model: action.model }),
+      });
     }
 
     if (screen.kind === 'browse') {
@@ -565,6 +590,16 @@ function renderScreen(p: {
         cols={p.cols}
         rows={p.rows}
         error={p.error}
+      />
+    );
+  }
+  if (s.kind === 'compose') {
+    return (
+      <ComposeScreen
+        state={s.state}
+        project={p.projects.find((x) => x.entry.dir === s.dir)?.entry.name ?? s.dir}
+        cols={p.cols}
+        rows={p.rows}
       />
     );
   }
