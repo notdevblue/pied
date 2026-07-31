@@ -16,7 +16,8 @@ import type { Draft } from './input.js';
  * version got wrong.
  */
 
-const AUTHOR_WIDTH = 8;
+/** Wide enough for a short task title; an id would not have fitted anyway. */
+const AUTHOR_WIDTH = 14;
 
 export function ProjectsScreen({
   projects,

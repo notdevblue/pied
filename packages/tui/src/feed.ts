@@ -23,7 +23,17 @@ import { agentLabel, clip } from '@pied/shared';
  * because most of what they do is not worth a line.
  */
 
-export type Author = { readonly kind: 'you' } | { readonly kind: 'plan' } | { readonly kind: 'agent'; readonly id: string };
+/**
+ * Who said it.
+ *
+ * A worker carries its task title rather than its id: ids are UUIDs, and eight
+ * columns of `035c9e…` down the left of the screen names nothing. The id is on
+ * the drill-in, which is where you would want to copy one from anyway.
+ */
+export type Author =
+  | { readonly kind: 'you' }
+  | { readonly kind: 'plan' }
+  | { readonly kind: 'agent'; readonly id: string; readonly label: string };
 
 export type Tone = 'plain' | 'attention' | 'ok' | 'bad';
 
@@ -115,8 +125,11 @@ export function buildFeed(
   events: readonly StoredEvent<DomainEvent>[],
 ): FeedEntry[] {
   const agents = new Map(snapshot.agents.map((a) => [a.agentId, a]));
-  const author = (agentId: string): Author =>
-    agents.get(agentId)?.kind === 'orchestrator' ? { kind: 'plan' } : { kind: 'agent', id: agentId };
+  const author = (agentId: string): Author => {
+    const a = agents.get(agentId);
+    if (a?.kind === 'orchestrator') return { kind: 'plan' };
+    return { kind: 'agent', id: agentId, label: a ? agentLabel(a.spec) : agentId };
+  };
 
   const out: FeedEntry[] = [];
   for (const stored of events) {
@@ -133,8 +146,8 @@ export function buildFeed(
             : {
                 kind: 'note',
                 key,
-                author: { kind: 'agent', id: e.agentId },
-                text: `dispatched — ${agentLabel(e.spec)}`,
+                author: { kind: 'agent', id: e.agentId, label: agentLabel(e.spec) },
+                text: 'dispatched',
                 tone: 'plain',
               },
         );
@@ -208,7 +221,10 @@ export function buildFeed(
 }
 
 function gatesForAgent(a: AgentSnapshot): Gate[] {
-  const author: Author = a.kind === 'orchestrator' ? { kind: 'plan' } : { kind: 'agent', id: a.agentId };
+  const author: Author =
+    a.kind === 'orchestrator'
+      ? { kind: 'plan' }
+      : { kind: 'agent', id: a.agentId, label: agentLabel(a.spec) };
   const gates: Gate[] = [];
   for (const p of a.pending) {
     gates.push(
@@ -228,7 +244,7 @@ function gatesForAgent(a: AgentSnapshot): Gate[] {
             author,
             agentId: a.agentId,
             requestId: p.requestId,
-            detail: p.text,
+            detail: describeTool(p.text),
           },
     );
   }
@@ -253,7 +269,7 @@ function outboundGate(a: PendingApproval): OutboundEntry {
   return {
     kind: 'outbound',
     key: `out:${a.approvalId}`,
-    author: { kind: 'agent', id: a.pluginId },
+    author: { kind: 'agent', id: a.pluginId, label: a.pluginId },
     approvalId: a.approvalId,
     title: a.title,
     detail: a.detail,
@@ -276,7 +292,31 @@ export function defaultGate(feed: readonly FeedEntry[]): string | undefined {
 }
 
 export function authorLabel(a: Author): string {
-  return a.kind === 'you' ? 'you' : a.kind === 'plan' ? 'plan' : a.id;
+  return a.kind === 'you' ? 'you' : a.kind === 'plan' ? 'plan' : a.label;
+}
+
+/**
+ * What a permission request is actually asking for.
+ *
+ * The projection stores it as the tool name plus `JSON.stringify(input)`, which
+ * on a Bash call is a wall of escaped quotes and a timeout nobody is deciding
+ * about. The decision is the command, so that is what the card shows; anything
+ * unrecognised falls back to the raw text rather than hiding it.
+ */
+export function describeTool(text: string): string {
+  const at = text.indexOf('{');
+  if (at === -1) return clip(text, 200);
+  const tool = text.slice(0, at).trim();
+  try {
+    const input = JSON.parse(text.slice(at)) as Record<string, unknown>;
+    for (const field of ['command', 'file_path', 'path', 'pattern', 'url']) {
+      const value = input[field];
+      if (typeof value === 'string') return clip(`${tool} ${value}`, 200);
+    }
+  } catch {
+    // Not JSON after all — show what we were given.
+  }
+  return clip(text, 200);
 }
 
 export function summarise(snapshot: StatusSnapshot): string {
@@ -286,7 +326,10 @@ export function summarise(snapshot: StatusSnapshot): string {
   const waiting =
     snapshot.approvals.length +
     snapshot.plans.filter((p) => p.status === 'proposed').length +
-    snapshot.agents.filter((a) => a.pending.length > 0 || a.state === 'AWAITING_APPROVAL').length;
+    snapshot.agents.reduce(
+      (n, a) => n + a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0),
+      0,
+    );
   const parts = [`${live} running`];
   if (waiting > 0) parts.push(`${waiting} waiting on you`);
   return parts.join(' · ');

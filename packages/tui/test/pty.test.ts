@@ -1,0 +1,294 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+/**
+ * The TUI in a real terminal.
+ *
+ * Everything else about this surface is exercised against a fake client and
+ * ink's test renderer, which is enough to check layout arithmetic and never
+ * enough to check the product. This test runs the built CLI under a pseudo
+ * terminal, against a real daemon, and reads the screen back through a terminal
+ * emulator — the same path a person's keystrokes take.
+ *
+ * That is not a luxury. The first run of it found four defects nothing else
+ * could see: agent ids rendered as truncated UUIDs where a name belonged,
+ * permission cards showing `JSON.stringify` of a tool's whole input, a summary
+ * that counted agents where it should have counted cards, and a discarded agent
+ * still advertising four unanswerable permission prompts.
+ *
+ * It is skipped rather than failed when the pty module or the build is absent:
+ * a native module that has no prebuild for someone's platform must not turn
+ * `npm test` red for work that has nothing to do with the terminal.
+ */
+
+const here = dirname(fileURLToPath(import.meta.url));
+const CLI = resolve(here, '..', '..', 'cli', 'dist', 'bin.js');
+
+interface Pty {
+  spawn: (
+    file: string,
+    args: string[],
+    opts: Record<string, unknown>,
+  ) => {
+    onData: (cb: (d: string) => void) => void;
+    write: (d: string) => void;
+    resize: (cols: number, rows: number) => void;
+    kill: () => void;
+  };
+}
+interface TerminalCtor {
+  new (opts: Record<string, unknown>): {
+    write: (d: string) => void;
+    resize: (cols: number, rows: number) => void;
+    rows: number;
+    buffer: { active: { viewportY: number; getLine: (n: number) => { translateToString: (trim: boolean) => string } | undefined } };
+  };
+}
+
+let pty: Pty | undefined;
+let Terminal: TerminalCtor | undefined;
+try {
+  pty = (await import('@homebridge/node-pty-prebuilt-multiarch')) as unknown as Pty;
+  // @xterm/headless is CommonJS, so under NodeNext the class is on default.
+  const xterm = (await import('@xterm/headless')) as unknown as {
+    Terminal?: TerminalCtor;
+    default?: { Terminal: TerminalCtor };
+  };
+  Terminal = xterm.Terminal ?? xterm.default?.Terminal;
+} catch {
+  // No prebuild for this platform, or the optional dependency was skipped.
+}
+
+const runnable = pty !== undefined && Terminal !== undefined && existsSync(CLI);
+
+async function freePort(): Promise<number> {
+  return new Promise((res, rej) => {
+    const s = createServer();
+    s.once('error', rej);
+    s.listen(0, '127.0.0.1', () => {
+      const addr = s.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      s.close(() => res(port));
+    });
+  });
+}
+
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+describe.skipIf(!runnable)('pied tui, in a terminal', () => {
+  let home: string;
+  let project: string;
+  let daemon: ChildProcess;
+  let port: number;
+  let env: NodeJS.ProcessEnv;
+
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'pied-pty-home-'));
+    project = mkdtempSync(join(tmpdir(), 'pied-pty-proj-'));
+    env = { ...process.env, PIED_HOME: home, PIED_TUI_THEME: 'dark' };
+
+    // A repository, because that is what the git plugin expects to find.
+    writeFileSync(join(project, 'README.md'), '# scratch\n');
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    execFileSync('git', ['add', '-A'], { cwd: project });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: project,
+    });
+
+    // Started here rather than left to auto-start, so it can be killed again.
+    port = await freePort();
+    daemon = spawn(process.execPath, [CLI, 'daemon', '--port', String(port)], {
+      cwd: project,
+      env,
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 80; i++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/health`, {
+          signal: AbortSignal.timeout(500),
+        });
+        if (res.ok) break;
+      } catch {
+        // Not up yet.
+      }
+      await wait(250);
+    }
+  }, 60_000);
+
+  afterAll(() => {
+    daemon?.kill();
+    for (const dir of [home, project]) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // A worktree or sqlite handle may still be open on Windows.
+      }
+    }
+  });
+
+  async function open(cols = 96, rows = 28) {
+    const term = new Terminal!({ cols, rows, allowProposedApi: true });
+    const child = pty!.spawn(process.execPath, [CLI, 'tui'], {
+      name: 'xterm-256color',
+      cols,
+      rows,
+      cwd: project,
+      env,
+    });
+    child.onData((d) => term.write(d));
+
+    const screen = (): string[] => {
+      const b = term.buffer.active;
+      const out: string[] = [];
+      for (let y = 0; y < term.rows; y++) {
+        out.push((b.getLine(b.viewportY + y)?.translateToString(true) ?? '').replace(/\s+$/, ''));
+      }
+      return out;
+    };
+
+    const press = async (...keys: string[]): Promise<void> => {
+      for (const k of keys) {
+        child.write(k);
+        await wait(250);
+      }
+    };
+    const type = async (text: string): Promise<void> => {
+      for (const ch of text) {
+        child.write(ch);
+        await wait(30);
+      }
+      await wait(200);
+    };
+
+    await wait(2500);
+    return { child, term, screen, press, type, text: () => screen().join('\n') };
+  }
+
+  const CTRL_C = String.fromCharCode(3);
+  const ENTER = '\r';
+
+  /** The footer says twice, so the test presses twice. */
+  async function pressTwiceForQuit(child: { write: (d: string) => void }): Promise<void> {
+    child.write(CTRL_C);
+    await wait(400);
+    child.write(CTRL_C);
+  }
+  const ESC = String.fromCharCode(27);
+  const DOWN = `${ESC}[B`;
+
+  it('opens on the project list and says what the keys are', async () => {
+    const t = await open();
+    try {
+      expect(t.text()).toContain('↑↓ choose · ⏎ open · ctrl+c quit');
+      // The project it was launched in is registered and listed by name.
+      expect(t.text()).toContain(project.split(/[\\/]/).pop());
+    } finally {
+      t.child.kill();
+    }
+  }, 60_000);
+
+  it('opens a conversation on enter, with a prompt that asks for words', async () => {
+    const t = await open();
+    try {
+      await t.press(ENTER);
+      const text = t.text();
+      expect(text).toContain('Nothing has happened in this project yet');
+      expect(text).toContain('what needs doing?');
+      expect(text).toContain('⏎ send');
+    } finally {
+      t.child.kill();
+    }
+  }, 60_000);
+
+  it('puts what you type in the prompt, and a leading slash opens the menu', async () => {
+    const t = await open();
+    try {
+      await t.press(ENTER);
+      await t.type('the a/b test');
+      expect(t.text()).toContain('the a/b test');
+      // A slash mid-sentence is a slash, not a command.
+      expect(t.text()).not.toContain('/projects   switch');
+
+      await t.press(ESC);
+      await t.type('/');
+      expect(t.text()).toContain('/agents');
+      expect(t.text()).toContain('/theme');
+    } finally {
+      t.child.kill();
+    }
+  }, 60_000);
+
+  it('walks into the agent list and back out again', async () => {
+    const t = await open();
+    try {
+      await t.press(ENTER);
+      await t.type('/agents');
+      await t.press(ENTER);
+      expect(t.text()).toContain('↑↓ choose · ⏎ open transcript · esc back');
+      await t.press(ESC);
+      expect(t.text()).toContain('⏎ send');
+    } finally {
+      t.child.kill();
+    }
+  }, 60_000);
+
+  /**
+   * The frame has to fit the terminal it is actually in.
+   *
+   * ink answers an overflowing box by dropping its top line rather than
+   * throwing, so this is checked against a real emulator: anything past the
+   * bottom row would have scrolled the alternate buffer, and anything past the
+   * last column would have wrapped into a row that does not exist.
+   */
+  it('fits the terminal, and still fits it after a resize', async () => {
+    const t = await open(100, 30);
+    try {
+      await t.press(ENTER);
+      let lines = t.screen();
+      expect(lines).toHaveLength(30);
+      for (const l of lines) expect(l.length).toBeLessThanOrEqual(100);
+
+      t.term.resize(60, 18);
+      t.child.resize(60, 18);
+      await wait(600);
+      lines = t.screen();
+      expect(lines).toHaveLength(18);
+      for (const l of lines) expect(l.length).toBeLessThanOrEqual(60);
+      expect(lines.join('\n')).toContain('⏎ send');
+    } finally {
+      t.child.kill();
+    }
+  }, 60_000);
+
+  it('leaves the alternate buffer on the way out', async () => {
+    const cols = 96;
+    const term = new Terminal!({ cols, rows: 28, allowProposedApi: true });
+    let raw = '';
+    const child = pty!.spawn(process.execPath, [CLI, 'tui'], {
+      name: 'xterm-256color',
+      cols,
+      rows: 28,
+      cwd: project,
+      env,
+    });
+    child.onData((d) => {
+      raw += d;
+      term.write(d);
+    });
+    await wait(2500);
+    // ctrl+c twice, the way the footer says.
+    await pressTwiceForQuit(child);
+    await wait(800);
+    // A TUI that exits without restoring the screen leaves the user staring at
+    // a dead frame with no cursor.
+    expect(raw).toContain(`${String.fromCharCode(27)}[?1049l`);
+    expect(raw).toContain(`${String.fromCharCode(27)}[?25h`);
+    child.kill();
+  }, 60_000);
+});

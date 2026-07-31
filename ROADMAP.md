@@ -66,16 +66,24 @@ today, but "does this read well" is not a thing an agent can answer. It is also
 where the `approvals is undefined` crash came from — `vite build` does not
 type-check, so the browser is the only place some faults appear.
 
-`pied tui` has the same shape of gap and one more: it refuses to start without a
-TTY, on purpose, so nothing that runs it in a pipe can confirm it. Its layout is
-covered by render tests that assert on the frame at four sizes — which is how the
-pinned block overflowing its pane by one row was found — but key repeat, resize,
-and how the colours land on a real terminal need a person at one.
+`pied tui` **is** covered now, and it turned out to be the exception that proves
+the rule. It runs under a pseudo terminal against a real daemon, with the screen
+read back through a terminal emulator, so keystrokes, resize and the alternate
+buffer are all checked the way a person exercises them. That test found four
+defects on its first run that neither typechecking nor ink's test renderer could
+see. What is still a person's job there: whether the colours are pleasant, and
+whether the wording reads well.
 
 The contrast work is honest about its limit: a 7:1 ratio cannot be computed
 without knowing the terminal's background, so the palettes are measured against
 a worst-case background per theme (#262626 dark, #ffffff light) and the tests
 assert only what is checkable — that no frame contains SGR 2.
+
+**The same trick is available to #35.** Re-attach after a daemon restart has been
+the standing "not dispatchable" item because an agent cannot kill the daemon it
+runs under — but a pty harness owns the daemon as a child process and can kill it
+between two screenfuls. That leaves only the real Claude session as the missing
+piece, which is a cost decision rather than a structural one.
 
 **Anything that decides what Pied is for.** Whether autonomy mode should ever
 default on, which model each provider should prefer, whether `p4` pool size 4 is

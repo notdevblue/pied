@@ -8,6 +8,7 @@ import type {
   StoredEvent,
   TaskSpec,
 } from '@pied/shared';
+import { TERMINAL_STATES } from '@pied/shared';
 
 /**
  * Fold the event log into current state.
@@ -120,7 +121,14 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
 
     case 'agent.state': {
       const a = world.agents.get(e.agentId);
-      if (a) a.state = e.to;
+      if (!a) break;
+      a.state = e.to;
+      // A request lives on the promise its session returned from `canUseTool`.
+      // Once the session is gone there is nobody left to answer it, so it is
+      // not pending — it is unanswerable. The engine records an explicit denial
+      // for these now, but logs written before it did would otherwise replay a
+      // discarded agent still advertising four permission prompts.
+      if (TERMINAL_STATES.includes(e.to) || e.to === 'ORPHANED') a.pending = [];
       break;
     }
 

@@ -34,8 +34,15 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 180 tests, no network, no real model calls
+npm test                 # 186 tests, no network, no real model calls
 ```
+
+The suite includes an end-to-end run of `pied tui` under a pseudo terminal
+against a real daemon, reading the screen back through a terminal emulator. It
+skips itself when the pty prebuild is missing for a platform — an optional
+native dependency must not turn `npm test` red for work unrelated to the
+terminal — so check for `pied tui, in a terminal` in the output before trusting
+a green run on a change to that surface.
 
 ## The four invariants
 
@@ -120,6 +127,20 @@ packages/
   "while the input is empty", which quietly banned those characters from
   starting a sentence. A test now pins that a message may begin with any of
   them.
+- **The TUI is tested through a pty, not only through ink's test renderer.**
+  A fake client and a fake stdout check layout arithmetic and cannot check the
+  product. The first pty run found four defects at once: agent ids rendered as
+  truncated UUIDs where a name belonged, permission cards printing
+  `JSON.stringify` of a whole tool input, a summary counting agents where it
+  should have counted cards, and a discarded agent still advertising four
+  unanswerable permission prompts.
+- **A terminal agent's pending requests are cleared in the projection, not just
+  by the engine.** A request lives on the promise its session returned from
+  `canUseTool`; once the session is gone nobody can answer it. `#cancelPending`
+  records an explicit denial going forward, but a log written before it existed
+  would still replay a discarded agent holding live prompts, so the fold drops
+  them too. That is a derivation rule, not transition validation — replay still
+  never re-checks a transition.
 - **A project's screen is a conversation, not a dashboard.** The feed carries
   what a person would say out loud — a request, a proposal, a question, a
   refusal, a publish — and every tool call and thinking block stays behind
