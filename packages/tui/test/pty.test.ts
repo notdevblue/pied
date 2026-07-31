@@ -197,6 +197,7 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
   const ESC = String.fromCharCode(27);
   const DOWN = `${ESC}[B`;
   const UP = `${ESC}[A`;
+  const RIGHT = `${ESC}[C`;
 
   it('opens on the project list and says what the keys are', async () => {
     const t = await open();
@@ -291,10 +292,14 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
 
       await t.type('fix the redirect');
       await t.press(UP);
-      await t.type('sonnet');
+      // The model is a picker over what the providers advertise, so it is
+      // chosen with the arrows. The list arrives from a probe, which spawns
+      // `claude` twice — hence the wait before expecting anything on it.
+      await wait(2500);
+      await t.press(RIGHT);
       const onModel = t.text();
       expect(onModel).toContain('▸ model');
-      expect(onModel).toContain('sonnet');
+      expect(onModel).not.toContain('provider default');
       // The request survived the trip to the other field and back.
       await t.press(DOWN);
       const onRequest = t.text();

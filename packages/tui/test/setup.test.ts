@@ -4,7 +4,9 @@ import {
   effortLabel,
   homeIsFixed,
   setupKey,
+  modelLabel,
   startSetup,
+  withModels,
   type SetupState,
 } from '../src/setup.js';
 
@@ -40,6 +42,28 @@ describe('moving and picking', () => {
     const down = setupKey(before, '', { downArrow: true });
     expect(down.kind).toBe('state');
     if (down.kind === 'state') expect(down.state.field).not.toBe(before.field);
+  });
+
+  /**
+   * The model list comes from the providers, so the UI cannot drift from them.
+   * Until it arrives the field says it is waiting rather than showing an empty
+   * picker, and a model already chosen stays selectable even if unlisted.
+   */
+  it('walks whatever the providers advertised, once they answer', () => {
+    const waiting = state({ field: 'model' });
+    expect(modelLabel(waiting)).toBe('asking the providers…');
+    expect(setupKey(waiting, '', { rightArrow: true })).toEqual({ kind: 'ignore' });
+
+    const ready = withModels(waiting, ['sonnet', 'opus']);
+    expect(modelLabel(ready)).toBe('provider default');
+    expect(setupKey(ready, '', { rightArrow: true })).toMatchObject({ state: { model: 'sonnet' } });
+    // Typing does nothing: it is a list, not a box.
+    expect(setupKey(ready, 'x', {})).toEqual({ kind: 'ignore' });
+  });
+
+  it('keeps a model nothing lists, when one was already set', () => {
+    const s = withModels(state({ model: 'claude-opus-4-6' }), ['sonnet']);
+    expect(s.models).toContain('claude-opus-4-6');
   });
 
   it('walks the effort choices with the arrows rather than typing them', () => {

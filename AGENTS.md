@@ -38,7 +38,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 252 tests, no network, no real model calls
+npm test                 # 256 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal
@@ -139,6 +139,13 @@ packages/
   a project that disagrees wins — the same direction the plugin search path
   resolves in. `pied config set --machine` writes the middle one, and warnings
   say which layer a bad value came from.
+- **Model is a picker, and the list comes from the providers.** `probe()` is
+  where a provider advertises what it can run, so the UI asks for that list
+  rather than carrying a copy that is wrong the first time a provider adds a
+  model. A name nothing will honour is worse than a short list, so neither the
+  first-run screen nor the composer offers a text box — a model outside the
+  list goes in with `pied config set --machine defaultModel <name>`, and one
+  already set that way stays selectable.
 - **The first-run questions live in the TUI, not in a new command.** The CLI's
   "every command is non-interactive except `pied tui`" survives a setup wizard
   only if the wizard is inside the exception. Everything it writes is also

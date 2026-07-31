@@ -11,7 +11,7 @@ import { composeKey, startCompose, type ComposeState } from '../src/compose.js';
  */
 
 function state(over: Partial<ComposeState> = {}): ComposeState {
-  return { ...startCompose(), ...over };
+  return { ...startCompose('', ['sonnet', 'opus']), ...over };
 }
 
 const REQUEST = { value: 'one\ntwo', cursor: 7 };
@@ -78,17 +78,30 @@ describe('the request field', () => {
 });
 
 describe('the model field', () => {
-  it('types into the model and sends it with the request', () => {
-    let s = state({ field: 'model' });
-    for (const ch of 'opus') {
-      const next = composeKey(s, ch, {});
-      if (next.kind === 'state') s = next.state;
-    }
-    expect(s.model).toBe('opus');
-    expect(composeKey({ ...s, request: REQUEST }, '', { return: true })).toMatchObject({
+  /**
+   * A picker, not a text box.
+   *
+   * A model name nothing will honour is worse than a short list — and the list
+   * comes from what the providers advertise, so it cannot drift from them.
+   */
+  it('walks what the providers offer and sends the choice', () => {
+    const s = state({ field: 'model' });
+    const picked = composeKey(s, '', { rightArrow: true });
+    expect(picked).toMatchObject({ state: { model: 'sonnet' } });
+    if (picked.kind !== 'state') throw new Error('expected a state');
+    expect(composeKey({ ...picked.state, request: REQUEST }, '', { return: true })).toMatchObject({
       kind: 'submit',
-      model: 'opus',
+      model: 'sonnet',
     });
+  });
+
+  it('ignores typing, because there is nothing to type into', () => {
+    expect(composeKey(state({ field: 'model' }), 'x', {})).toEqual({ kind: 'ignore' });
+  });
+
+  it('keeps a model the providers do not list, if one was already chosen', () => {
+    // Set by hand in the config; not evidence that the config is wrong.
+    expect(startCompose('claude-opus-4-6', ['sonnet']).models).toContain('claude-opus-4-6');
   });
 
   it('leaves the model out entirely when it is blank', () => {

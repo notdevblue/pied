@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
 import type { DoctorReport } from '@pied/plugin-api';
 import {
+  allModels,
   configSet,
   findProject,
   forgetProject,
   piedHome,
   registerProject,
+  providerModels,
   resolvePort,
   setPiedHome,
   type ProjectEntry,
@@ -21,8 +23,13 @@ import {
   columnsFor,
   startAt,
 } from './browse.js';
-import { type ComposeState, composeKey, startCompose } from './compose.js';
-import { type SetupState, needsSetup, setupKey, startSetup } from './setup.js';
+import {
+  type ComposeState,
+  composeKey,
+  startCompose,
+  withComposeModels,
+} from './compose.js';
+import { type SetupState, needsSetup, setupKey, startSetup, withModels } from './setup.js';
 import {
   AgentPicker,
   AgentScreen,
@@ -175,6 +182,41 @@ export function App({
   useEffect(() => {
     setSelectedGate((g) => (g && openGates.some((x) => x.key === g) ? g : defaultGate(feed)));
   }, [feed, openGates]);
+
+  // Asked once, and only while the screen that needs it is up: it loads the
+  // plugins and probes them, which is a second or two and pointless otherwise.
+  /**
+   * What the providers say they can run.
+   *
+   * Asked once, and only while a screen that offers the choice is open: it
+   * loads the plugins and probes them, which costs a second or two and is
+   * wasted everywhere else. Whichever screen is up when the answer lands gets
+   * it — a picker that filled in only if you were quick enough would be worse
+   * than no picker.
+   */
+  const [models, setModels] = useState<readonly string[]>([]);
+  const wantsModels = screen.kind === 'setup' || screen.kind === 'compose';
+  useEffect(() => {
+    if (!wantsModels || models.length > 0) return;
+    let live = true;
+    void providerModels(startDir)
+      .then((providers) => {
+        if (!live) return;
+        const found = allModels(providers.filter((x) => x.available));
+        setModels(found);
+        setScreen((sc) => {
+          if (sc.kind === 'setup') return { ...sc, state: withModels(sc.state, found) };
+          if (sc.kind === 'compose') {
+            return { ...sc, state: withComposeModels(sc.state, found) };
+          }
+          return sc;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [wantsModels, startDir, models.length]);
 
   const busy = projects.some((p) => p.snapshot.agents.some((a) => a.state === 'RUNNING'));
   useEffect(() => {
@@ -437,7 +479,7 @@ export function App({
       case '/new':
         // Carries the last model forward: choosing one for a run usually means
         // the next run wants it too.
-        return setScreen({ kind: 'compose', dir: at, state: startCompose(lastModel) });
+        return setScreen({ kind: 'compose', dir: at, state: startCompose(lastModel, models) });
       case '/setup':
         return setScreen({ kind: 'setup', state: startSetup(piedHome(), lastModel) });
       case '/agents':

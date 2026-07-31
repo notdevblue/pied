@@ -50,6 +50,7 @@ export { orchestratorPrompt, type OrchestratorContext } from './orchestrator/pro
 export { CommandBus, toPiedError } from './bus.js';
 export { runDoctor, type DoctorDeps } from './doctor/index.js';
 export { runStandaloneDoctor } from './doctor/standalone.js';
+export { allModels, providerModels, type ProviderModels } from './models.js';
 export {
   DEFAULT_CONFIG,
   EFFORTS,

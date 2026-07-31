@@ -30,6 +30,13 @@ export interface SetupState {
   readonly home: string;
   readonly model: string;
   readonly effort: string;
+  /**
+   * What the providers said they can run, `''` first for "leave it to them".
+   * Empty until the probe answers, which is why the field says it is waiting
+   * rather than showing an empty picker.
+   */
+  readonly models: readonly string[];
+  readonly modelsLoaded: boolean;
 }
 
 export type SetupAction =
@@ -55,7 +62,19 @@ export function homeIsFixed(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 export function startSetup(home: string, model = '', effort = ''): SetupState {
-  return { field: fields()[0] ?? 'model', home, model, effort };
+  return { field: fields()[0] ?? 'model', home, model, effort, models: [''], modelsLoaded: false };
+}
+
+/**
+ * The list a provider advertised, once it arrives.
+ *
+ * Anything already chosen is kept even if the provider does not list it — a
+ * model set by hand in the config is not evidence that the config is wrong.
+ */
+export function withModels(state: SetupState, models: readonly string[]): SetupState {
+  const all = ['', ...models];
+  if (state.model.length > 0 && !all.includes(state.model)) all.push(state.model);
+  return { ...state, models: all, modelsLoaded: true };
 }
 
 function step(field: SetupField, delta: number): SetupField {
@@ -84,21 +103,33 @@ export function setupKey(state: SetupState, input: string, key: KeyLike): SetupA
     return { kind: 'save', state };
   }
 
+  // Both of these are fixed sets, so the arrows walk them and typing does
+  // nothing. A model the provider does not list is set with
+  // `pied config set --machine defaultModel <name>`, which the footer prints —
+  // better than a text box that silently accepts a name nothing will honour.
   if (state.field === 'effort') {
-    const at = EFFORT_CHOICES.indexOf(state.effort);
-    const delta = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
-    if (delta === 0) return { kind: 'ignore' };
-    const next = EFFORT_CHOICES[(at + delta + EFFORT_CHOICES.length) % EFFORT_CHOICES.length];
+    const next = cycle(EFFORT_CHOICES, state.effort, key);
     return next === undefined ? { kind: 'ignore' } : { kind: 'state', state: { ...state, effort: next } };
   }
+  if (state.field === 'model') {
+    const next = cycle(state.models, state.model, key);
+    return next === undefined ? { kind: 'ignore' } : { kind: 'state', state: { ...state, model: next } };
+  }
 
-  const current = state.field === 'home' ? state.home : state.model;
-  const edited = editLine(current, input, key);
-  if (edited === undefined) return { kind: 'ignore' };
-  return {
-    kind: 'state',
-    state: state.field === 'home' ? { ...state, home: edited } : { ...state, model: edited },
-  };
+  const edited = editLine(state.home, input, key);
+  return edited === undefined
+    ? { kind: 'ignore' }
+    : { kind: 'state', state: { ...state, home: edited } };
+}
+
+function cycle(choices: readonly string[], current: string, key: KeyLike): string | undefined {
+  const delta = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
+  // Nothing to move to is not a move. Before the providers answer the model
+  // list is one entry long, and reporting a change there would redraw the
+  // screen to say the same thing.
+  if (delta === 0 || choices.length < 2) return undefined;
+  const at = choices.indexOf(current);
+  return choices[(at + delta + choices.length) % choices.length];
 }
 
 function editLine(value: string, input: string, key: KeyLike): string | undefined {
@@ -111,4 +142,9 @@ function editLine(value: string, input: string, key: KeyLike): string | undefine
 
 export function effortLabel(effort: string): string {
   return effort.length === 0 ? 'provider default' : effort;
+}
+
+export function modelLabel(state: SetupState): string {
+  if (!state.modelsLoaded) return 'asking the providers…';
+  return state.model.length === 0 ? 'provider default' : state.model;
 }

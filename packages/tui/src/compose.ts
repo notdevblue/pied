@@ -16,6 +16,12 @@ export type ComposeField = 'model' | 'request';
 export interface ComposeState {
   readonly field: ComposeField;
   readonly model: string;
+  /**
+   * What the providers advertise, `''` first for "whatever the config says".
+   * A picker rather than a text box for the same reason the first-run screen
+   * is: a model name nothing will honour is worse than a short list.
+   */
+  readonly models: readonly string[];
   readonly request: Draft;
 }
 
@@ -26,8 +32,18 @@ export type ComposeAction =
   | { readonly kind: 'ignore' };
 
 /** Opens on the request, because that is what you came here to write. */
-export function startCompose(model = ''): ComposeState {
-  return { field: 'request', model, request: { value: '', cursor: 0 } };
+export function startCompose(model = '', models: readonly string[] = []): ComposeState {
+  const all = ['', ...models];
+  // Whatever is already chosen stays selectable even if no provider lists it.
+  if (model.length > 0 && !all.includes(model)) all.push(model);
+  return { field: 'request', model, models: all, request: { value: '', cursor: 0 } };
+}
+
+/** The list, once the probe answers. Keeps whatever was already chosen. */
+export function withComposeModels(state: ComposeState, models: readonly string[]): ComposeState {
+  const all = ['', ...models];
+  if (state.model.length > 0 && !all.includes(state.model)) all.push(state.model);
+  return { ...state, models: all };
 }
 
 const FIELDS: readonly ComposeField[] = ['model', 'request'];
@@ -65,7 +81,10 @@ export function composeKey(state: ComposeState, input: string, key: KeyLike): Co
   }
 
   if (state.field === 'model') {
-    const model = editModel(state.model, input, key);
+    const delta = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
+    if (delta === 0 || state.models.length === 0) return { kind: 'ignore' };
+    const at = state.models.indexOf(state.model);
+    const model = state.models[(at + delta + state.models.length) % state.models.length];
     return model === undefined ? { kind: 'ignore' } : { kind: 'state', state: { ...state, model } };
   }
 
@@ -116,10 +135,6 @@ function editRequest(draft: Draft, input: string, key: KeyLike): Draft | undefin
   return clean.length === 0 ? undefined : insert(draft, clean);
 }
 
-function editModel(value: string, input: string, key: KeyLike): string | undefined {
-  if (key.backspace || key.delete) return value.slice(0, -1);
-  if (key.ctrl && input === 'u') return '';
-  if (key.ctrl || key.meta || key.leftArrow || key.rightArrow) return undefined;
-  const clean = input.replace(/[\r\n]/g, '');
-  return clean.length === 0 ? undefined : value + clean;
+export function modelLabel(model: string): string {
+  return model.length === 0 ? 'provider default' : model;
 }

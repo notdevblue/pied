@@ -8,8 +8,14 @@ import { CARET, fit, visibleSlice, wrap } from './model.js';
 import { usePalette } from './palette.js';
 import { SPINNER, STATE_LOOK, categoryStyle, toneStyle, type Palette } from './theme.js';
 import type { Draft } from './input.js';
-import type { ComposeState } from './compose.js';
-import { type SetupField, type SetupState, effortLabel, homeIsFixed } from './setup.js';
+import { type ComposeState, modelLabel as composeModelLabel } from './compose.js';
+import {
+  type SetupField,
+  type SetupState,
+  effortLabel,
+  homeIsFixed,
+  modelLabel,
+} from './setup.js';
 
 /**
  * Three screens, each with one obvious thing to do.
@@ -775,12 +781,9 @@ export function ComposeScreen({
         <Text color={state.field === 'model' ? p.accent : p.muted} bold={state.field === 'model'}>
           {`${state.field === 'model' ? '▸' : ' '} model    `}
         </Text>
-        {state.model.length > 0 ? (
-          <Text>{state.model}</Text>
-        ) : (
-          <Text color={p.muted}>provider default</Text>
-        )}
-        {state.field === 'model' && <Text inverse> </Text>}
+        <Text color={state.model.length === 0 ? p.muted : undefined}>
+          {`◂ ${composeModelLabel(state.model)} ▸`}
+        </Text>
       </Box>
       <Box>
         <Text
@@ -810,7 +813,7 @@ export function ComposeScreen({
         )}
       </Text>
       <Box flexGrow={1} />
-      <Text>↑↓ field · ←→ move · ctrl+j newline · ⏎ send · esc cancel</Text>
+      <Text>↑↓ field · ←→ move or pick · ctrl+j newline · ⏎ send · esc cancel</Text>
     </Box>
   );
 }
@@ -890,7 +893,14 @@ export function SetupScreen({
           width,
         )}
       </Text>
-      {row('model', 'model', state.model, 'provider default')}
+      <Box>
+        <Text color={state.field === 'model' ? p.accent : p.muted} bold={state.field === 'model'}>
+          {`${state.field === 'model' ? '▸' : ' '} ${'model'.padEnd(9)}`}
+        </Text>
+        <Text color={state.model.length === 0 ? p.muted : undefined}>
+          {`◂ ${modelLabel(state)} ▸`}
+        </Text>
+      </Box>
       <Text color={p.muted}>{fit('   used by every project that does not name its own', width)}</Text>
       <Box>
         <Text color={state.field === 'effort' ? p.accent : p.muted} bold={state.field === 'effort'}>
