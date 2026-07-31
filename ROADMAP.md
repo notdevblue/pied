@@ -100,12 +100,13 @@ Small, real, and each one found by using the thing rather than reading it.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps
   its lease and the diff is readable, but the only exits are `pied discard` or
   finishing the work by hand.
-- **Nothing prunes the project registry.** `PIED_HOME/projects.json` grows by one
-  entry every time Pied is run somewhere new, and a deleted checkout keeps its
-  row and its reserved port. `forgetProject` exists; no command calls it.
+- **Nothing prunes the project registry on its own.** `pied project forget`
+  removes one by hand, but a deleted checkout keeps its row and its reserved
+  port until somebody notices it is gone.
 - **The TUI cannot start a project that has never been registered.** It lists
-  what the registry knows, so a new checkout has to be touched by any `pied`
-  command once before it appears.
+  what the registry knows, and a directory only gets there once a command that
+  opens a socket has run in it — so a new checkout needs one `pied tui` (or
+  `status`, or `plan`) from inside it before it appears anywhere else.
 - **No global install story.** `./pied` is a committed launcher; there is no
   `npm i -g` path and no version check between a daemon and a CLI from a
   different build.

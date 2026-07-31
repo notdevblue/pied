@@ -12,6 +12,9 @@ import {
   configSet,
   createRuntime,
   daemonLogFile,
+  findProject,
+  forgetProject,
+  listProjects,
   loadConfig,
   resolvePort,
   runStandaloneDoctor,
@@ -35,6 +38,8 @@ setup
   pied config get [path]          effective config, or one value
   pied config set <path> <value>  e.g. pied config set defaultProvider claude
   pied plugin list [--json]       loaded and failed plugins
+  pied project list [--json]      every project this machine knows, and its port
+  pied project forget [dir]       drop one from that list; its history stays put
   pied vcs setup                  one-time provisioning (the Perforce pool's first sync)
 
 running
@@ -64,6 +69,9 @@ work
 exit codes
   0 ok   1 error   2 usage   3 doctor found failures
 `;
+
+/** Commands that never open a socket, and so never need a port of their own. */
+const DAEMON_FREE = new Set(['schema', 'config', 'logs', 'doctor', 'project']);
 
 function webDir(): string | undefined {
   const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist');
@@ -137,7 +145,14 @@ async function main(argv: string[]): Promise<number> {
     : config.port === DEFAULT_PORT
       ? undefined
       : config.port;
-  const port = resolvePort(projectDir, explicitPort);
+  // Claiming a port is how a directory becomes a project, so only the commands
+  // that could actually need one do it. `pied schema` prints a JSON Schema and
+  // has no opinion about where it was run; reserving 4517 for whatever folder
+  // you happened to be in is how a registry fills up with places you have never
+  // worked. Reading is always safe.
+  const port = DAEMON_FREE.has(cmd)
+    ? (explicitPort ?? findProject(projectDir)?.port ?? config.port)
+    : resolvePort(projectDir, explicitPort);
 
   // --- commands that never need a daemon -----------------------------------
 
@@ -186,6 +201,43 @@ async function main(argv: string[]): Promise<number> {
       { code: 'usage', message: 'usage: pied config get|set|list [...]' },
       2,
     );
+  }
+
+  if (cmd === 'project') {
+    // Daemon-free on purpose: the point of this command is to see and repair
+    // the list that decides which daemons a surface goes looking for.
+    const action = positionals[1] ?? 'list';
+    if (action === 'list') {
+      const projects = listProjects();
+      if (asJson) {
+        emitJson(projects);
+      } else if (projects.length === 0) {
+        emitLine('no projects yet');
+        emitLine('A directory is registered the first time a pied command runs a daemon in it.');
+      } else {
+        for (const p of projects) {
+          emitLine(`${String(p.port).padEnd(6)} ${p.name.padEnd(20)} ${p.dir}`);
+        }
+      }
+      return 0;
+    }
+    if (action === 'forget') {
+      const target = resolve(positionals[2] ?? projectDir);
+      if (!findProject(target)) {
+        throw new CliError({
+          code: 'project.unknown',
+          message: `${target} is not a registered project`,
+          hint: 'See them with `pied project list`.',
+        });
+      }
+      forgetProject(target);
+      // The event log stays where it is: forgetting is about this machine's
+      // index, not about throwing away a project's history.
+      if (asJson) emitJson({ ok: true, dir: target });
+      else emitLine(`forgot ${target}  (its .pied/pied.sqlite is untouched)`);
+      return 0;
+    }
+    throw new CliError({ code: 'usage', message: 'usage: pied project list|forget [dir]' }, 2);
   }
 
   if (cmd === 'logs') {

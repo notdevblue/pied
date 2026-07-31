@@ -34,7 +34,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 186 tests, no network, no real model calls
+npm test                 # 190 tests, no network, no real model calls
 ```
 
 The suite includes an end-to-end run of `pied tui` under a pseudo terminal
@@ -111,7 +111,12 @@ packages/
   to a port, written by the daemon when it binds; the first project keeps 4517
   and later ones take the next free number. Before that everything defaulted to
   4517, so the second project on a machine could only be reached by hand-editing
-  its config. The registry holds reservations, not claims about what is running:
+  its config. A directory becomes a project the first time a command that
+  opens a socket runs in it — claiming a port *is* the registration, so the
+  commands that never need one (`schema`, `config`, `logs`, `doctor`,
+  `project`) deliberately only read. Otherwise `pied schema config` run in a
+  scratch folder would reserve 4517 for a place nobody works.
+  The registry holds reservations, not claims about what is running:
   whether a daemon is up is answered by asking it and by nothing else, because a
   pid or a live flag in that file is a cache that goes stale the first time a
   process is killed.
@@ -257,6 +262,8 @@ Rules:
 ./pied doctor [--json]                 diagnose; works with no daemon running
 ./pied schema config|events|protocol|plugin
 ./pied plugin list [--json]
+./pied project list [--json]           every project this machine knows, and its port
+./pied project forget [dir]            drop one; its event log stays where it is
 ./pied daemon [--port N]               foreground; other commands auto-start it
 ./pied tui                             the dashboard in this terminal
 ./pied open                            browser
