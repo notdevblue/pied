@@ -95,6 +95,10 @@ right. Those are the user's calls.
 
 Small, real, and each one found by using the thing rather than reading it.
 
+- **Bash is not confined to the worktree, on purpose.** Edits are; Bash is the
+  one tool that can reach outside, and the human answering its permission
+  prompt is the whole boundary. Sandboxing it was considered and declined — the
+  cost lands on every legitimate command an agent runs.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps

@@ -386,11 +386,26 @@ Verified by execution, not just compilation:
   the remote, and a real orchestrator run that read the project, split two bugs
   by file, and fanned out to two agents that both landed.
 
-`provider-claude` sets `permissionMode: 'acceptEdits'` on purpose. The worktree
-is the isolation boundary and the agent cannot write outside it, so prompting per
-edit only trains the user to click through — a one-file task needed four
-approvals before this changed. Bash still reaches `canUseTool`, and the
-PreToolUse guard runs under every permission mode.
+`provider-claude` sets `permissionMode: 'acceptEdits'` on purpose, and the
+reason is narrower than it looks. **Edit and Write are confined to the workspace
+by the SDK; Bash is not.** A dogfood run proved it — an agent asked to measure
+whether `codex sandbox` blocks network egress built its scratch repository in
+`/tmp`, outside its worktree, and the guard let it, because the guard matches
+publish verbs and cannot parse every path an arbitrary shell command will touch.
+
+So the two halves are deliberate and not symmetrical:
+
+- Edits do not prompt. They cannot leave the worktree, and a one-file task
+  needed four approvals before this changed — which trains the user to click
+  through, and a user who clicks through is not a gate.
+- Bash still reaches `canUseTool` every time. It is the one tool that can leave
+  the worktree, so the human answering that prompt **is** the boundary; there is
+  no filesystem confinement behind it. Do not "optimise" this by auto-allowing
+  Bash that the guard did not deny — that reasoning looks like the acceptEdits
+  argument and is not, and the same run had an operator batch-approving prompts
+  without reading them, which is the failure it exists to prevent.
+
+The PreToolUse guard runs under every permission mode regardless.
 
 Not built yet: the MCP server, `provider-codex`, both `provider-ollama`
 variants, the Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/
