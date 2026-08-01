@@ -49,6 +49,19 @@ export interface PiedConfig {
      */
     readonly enabled: boolean;
   };
+  readonly agent: {
+    /**
+     * Bash commands that may run without stopping for a person.
+     *
+     * Globs (`*`, `?`), anchored, matched against the whole command. Empty by
+     * default and reported by `pied doctor` when it is not, because it is the
+     * operator pre-committing decisions they will not see again. `autoallow.ts`
+     * documents the four rules that stand between a pattern and a command —
+     * chief among them that a chained or quoted command is never eligible, so
+     * `npm run *` cannot be stretched into `npm run test && git push`.
+     */
+    readonly autoAllow: readonly string[];
+  };
   readonly workspace: {
     /**
      * Command run in a fresh agent workspace before the agent starts.
@@ -78,6 +91,7 @@ export const DEFAULT_CONFIG: PiedConfig = {
   logLevel: 'info',
   mcp: { allowDirectDispatch: false },
   autoPublish: { enabled: false },
+  agent: { autoAllow: [] },
   workspace: { setupTimeoutMs: DEFAULT_SETUP_TIMEOUT_MS },
   plugins: {},
 };
@@ -179,8 +193,16 @@ function merge(
     return fallback;
   };
 
+  const strList = (v: unknown, fallback: readonly string[], key: string): readonly string[] => {
+    if (v === undefined) return fallback;
+    if (Array.isArray(v) && v.every((e) => typeof e === 'string')) return v as string[];
+    warnings.push(`${where}: "${key}" must be an array of strings; ignoring`);
+    return fallback;
+  };
+
   const mcpRaw = (o['mcp'] ?? {}) as Record<string, unknown>;
   const autoRaw = (o['autoPublish'] ?? {}) as Record<string, unknown>;
+  const agentRaw = (o['agent'] ?? {}) as Record<string, unknown>;
   const wsRaw = (o['workspace'] ?? {}) as Record<string, unknown>;
   const pluginsRaw = o['plugins'];
   // Merged by id rather than replaced: a machine-wide `plugins.git.worktreeRoot`
@@ -213,6 +235,11 @@ function merge(
       ),
     },
     autoPublish: { enabled: bool(autoRaw['enabled'], base.autoPublish.enabled, 'autoPublish.enabled') },
+    // Replaced rather than merged, unlike `plugins`. A permission list has to be
+    // readable as the complete answer for this project — inheriting entries from
+    // a machine-wide file the project never mentions is how a narrowing edit
+    // silently fails to narrow.
+    agent: { autoAllow: strList(agentRaw['autoAllow'], base.agent.autoAllow, 'agent.autoAllow') },
     workspace: {
       ...(workspaceSetup === undefined ? {} : { setup: workspaceSetup }),
       setupTimeoutMs: num(

@@ -99,6 +99,14 @@ Small, real, and each one found by using the thing rather than reading it.
   one tool that can reach outside, and the human answering its permission
   prompt is the whole boundary. Sandboxing it was considered and declined — the
   cost lands on every legitimate command an agent runs.
+- **`agent.autoAllow` is per-machine, not per-agent.** One list covers every
+  agent in a project, so "this one may run the test suite unattended, that one
+  may not" is not expressible. Fine while the list holds build and test
+  commands; a problem the first time someone wants a wider list for one task.
+- **The pty test is flaky under a full parallel run.** It owns a real daemon and
+  a pseudo terminal, and loses the race for CPU against 28 other files roughly
+  one run in three; alone it passes every time. Nothing is wrong with the code
+  it tests, which is exactly why it should not stay this way.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps

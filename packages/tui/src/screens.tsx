@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink';
-import type { AgentSnapshot, RenderedLine } from '@pied/shared';
-import { agentLabel } from '@pied/shared';
+import type { AgentSnapshot, AgentState, RenderedLine } from '@pied/shared';
+import { PARKABLE, agentLabel } from '@pied/shared';
 import type { ProjectView } from './fleet.js';
 import { type Columns, type Entry, looksLikeProject } from './browse.js';
 import { type Author, type FeedEntry, authorLabel, isGate, summarise } from './feed.js';
@@ -450,6 +450,11 @@ function keys(selected: boolean, text: string, on: StyledLine['style']): StyledL
 }
 
 /** The drill-in: one agent's whole transcript, tool calls and all. */
+function parkHint(state: AgentState): string {
+  if (state === 'PARKED') return ' · r resume';
+  return PARKABLE.includes(state) ? ' · p park' : '';
+}
+
 export function AgentScreen({
   agent,
   lines,
@@ -477,7 +482,7 @@ export function AgentScreen({
         <Text {...toneStyle(p, look.tone)}>{`${glyph} `}</Text>
         <Text bold>{fit(agentLabel(agent.spec), cols - 12)}</Text>
         <Box flexGrow={1} />
-        <Text color={p.muted}>esc back</Text>
+        <Text color={p.muted}>{`esc back${parkHint(agent.state)}`}</Text>
       </Box>
       <Text>
         {fit(

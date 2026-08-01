@@ -105,6 +105,7 @@ describe('engine end to end', () => {
     else process.env['PIED_HOME'] = savedHome;
     if (savedScript === undefined) delete process.env['PIED_FAKE_SCRIPT'];
     else process.env['PIED_FAKE_SCRIPT'] = savedScript;
+    delete process.env['PIED_FAKE_RESUME'];
     // Windows keeps a directory locked for a moment after a process that had it
     // as its cwd exits — workspace.setup spawns one. Retry rather than fail the
     // test on cleanup.
@@ -302,6 +303,140 @@ describe('engine end to end', () => {
     const again = await vcs!.provider.acquire('warm-slot');
     expect(again.fresh).toBe(false);
     await vcs!.provider.release(again, 'discarded');
+  });
+
+
+  /**
+   * Park, restart, resume, discard — the sequence the feature exists for.
+   *
+   * The restart in the middle is not incidental. Parking is what makes "stop
+   * now, come back tomorrow" ordinary, and tomorrow the daemon has been up and
+   * down; a parked agent that a restart quietly revived or quietly orphaned
+   * would be a worse promise than no park button at all.
+   *
+   * The discard at the end covers what park turns from exotic into routine: a
+   * process that never provisioned this workspace still has to be able to give
+   * it back. The in-memory map is empty after a restart, so releasing the lease
+   * depends on the projection being the record and `acquire` being re-entrant.
+   */
+  it('parks an agent, survives a restart parked, resumes, and can still give the lease back', async () => {
+    process.env['PIED_FAKE_RESUME'] = '1';
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-park' },
+      { kind: 'ask', question: 'keep going?' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const asked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the agent to ask something',
+    );
+    const root = agentOf(asked, agentId).workspaceRoot!;
+
+    await rt.bus.execute({ type: 'agent.park', agentId }, 'cli');
+    const parked = agentOf(await rt.engine.status(), agentId);
+    expect(parked.state).toBe('PARKED');
+    // The lease is kept — that is the whole difference from a discard.
+    expect(existsSync(root)).toBe(true);
+    // And the question is withdrawn: its requestId died with the session, so
+    // offering it would hand back a prompt that resolves nothing.
+    expect(parked.pending).toHaveLength(0);
+
+    // --- a restart must not undo the decision ---------------------------
+    await rt.dispose();
+    runtime = undefined;
+    const rt2 = await boot();
+    expect(agentOf(await rt2.engine.status(), agentId).state).toBe('PARKED');
+
+    await rt2.bus.execute({ type: 'agent.resume', agentId }, 'cli');
+    const back = await waitFor(
+      () => rt2.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the resumed agent to finish its turn',
+    );
+    expect(agentOf(back, agentId).changedFiles).toContain('resumed.txt');
+
+    // The resumed session is told it was paused, not handed its task again —
+    // re-sending the original would read as "start over".
+    const resumedText = [...rt2.log.read(0)]
+      .filter((e) => e.event.type === 'agent.output')
+      .map((e) => (e.event as { text: string }).text)
+      .join('\n');
+    expect(resumedText).toContain('You were paused by the user');
+    expect(resumedText).not.toContain(`resumed: ${TASK.instruction}`);
+
+    // --- the lease comes back even though this process never took it ----
+    await rt2.bus.execute({ type: 'agent.discard', agentId }, 'cli');
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it('refuses to park a provider that cannot resume, instead of trapping the work', async () => {
+    // Without resume, PARKED has no way back: the only exits would be ORPHANED
+    // and DISCARDED, which is a discard wearing a friendlier name.
+    delete process.env['PIED_FAKE_RESUME'];
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-noresume' },
+      { kind: 'ask', question: 'anything?' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the agent to ask something',
+    );
+
+    await expect(rt.bus.execute({ type: 'agent.park', agentId }, 'cli')).rejects.toThrow(
+      /cannot resume/,
+    );
+    expect(agentOf(await rt.engine.status(), agentId).state).toBe('BLOCKED_ON_USER');
+  });
+
+  /**
+   * A standing permission, and the two things that must survive it.
+   *
+   * `autoallow.test.ts` pins the matching rules; this pins that the engine
+   * actually consults them, that the decision is recorded as the system's with
+   * the pattern that fired, and — the part worth an end-to-end test — that a
+   * command the guard denies still stops even when the pattern is broad.
+   */
+  it('runs an allow-listed command without a person, and still stops at the guard', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: ['npm run *', 'git *'] } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-auto' },
+      { kind: 'approve', command: 'npm run typecheck' },
+      { kind: 'approve', command: 'git push origin HEAD' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+
+    // The second prompt is the one nobody pre-approved, so this is also proof
+    // the first never stopped: the agent could not have reached it otherwise.
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the guard-denied command to reach a person',
+    );
+    const stuck = agentOf(blocked, agentId).pending[0]!;
+    expect(stuck.text).toContain('git push');
+    expect(agentOf(blocked, agentId).state).toBe('BLOCKED_ON_USER');
+
+    const responses = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'agent.responded')
+      .map((e) => e.event as { origin: string; autoAllowPattern?: string });
+    expect(responses).toHaveLength(1);
+    expect(responses[0]!.origin).toBe('system');
+    expect(responses[0]!.autoAllowPattern).toBe('npm run *');
   });
 
   it('refuses to release a workspace as published when nothing was pushed', async () => {

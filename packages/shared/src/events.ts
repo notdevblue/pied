@@ -109,6 +109,13 @@ export type DomainEvent =
         | { readonly type: 'answer'; readonly text: string }
         | { readonly type: 'approve' }
         | { readonly type: 'deny'; readonly message?: string };
+      /**
+       * Set when `agent.autoAllow` decided instead of a person, naming the
+       * pattern that fired. Without it a `system` approval is indistinguishable
+       * from the `system` denials the engine writes when a session dies, and
+       * "what did my allow list actually let through" becomes unanswerable.
+       */
+      readonly autoAllowPattern?: string;
     }
   | { readonly type: 'agent.error'; readonly agentId: string; readonly message: string }
   /** Layer-2 guard fired. Must be visible in the log — it is how a user confirms the gate works. */

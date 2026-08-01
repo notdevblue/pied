@@ -218,6 +218,24 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       },
     });
   }
+  const autoAllow = deps.config.agent.autoAllow;
+  if (autoAllow.length > 0) {
+    checks.push({
+      id: 'policy.agentAutoAllow',
+      status: 'warn',
+      // Printed verbatim, and the file is named: the machine layer sets this for
+      // every project on the box, so "which list is this" is the first question
+      // a reader has. A count would say a decision was made and not which one.
+      detail:
+        `agent.autoAllow has ${autoAllow.length} pattern(s) — Bash commands matching them run without a person seeing them: ` +
+        autoAllow.map((p) => `"${p}"`).join(', '),
+      fix: {
+        command: 'pied config set agent.autoAllow "[]"',
+        automatable: false,
+        reason: 'This is a deliberate policy choice; only the user should reverse it.',
+      },
+    });
+  }
   if (deps.config.mcp.allowDirectDispatch) {
     checks.push({
       id: 'policy.mcpDirectDispatch',

@@ -128,7 +128,9 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       // not pending — it is unanswerable. The engine records an explicit denial
       // for these now, but logs written before it did would otherwise replay a
       // discarded agent still advertising four permission prompts.
-      if (TERMINAL_STATES.includes(e.to) || e.to === 'ORPHANED') a.pending = [];
+      if (TERMINAL_STATES.includes(e.to) || e.to === 'ORPHANED' || e.to === 'PARKED') {
+        a.pending = [];
+      }
       break;
     }
 

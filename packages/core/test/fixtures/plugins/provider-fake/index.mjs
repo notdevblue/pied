@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
  *   {kind:'session', providerSessionId}
  *   {kind:'text', text}
  *   {kind:'ask', question, options?}   -> blocks until respond()
+ *   {kind:'approve', command}          -> a permission prompt; blocks until respond()
  *   {kind:'write', path, content}      -> writes a file inside the workspace
  *   {kind:'bash', command}             -> evaluated against the guard policy
  *   {kind:'done', structuredOutput?}   -> structuredOutput drives orchestrator tests
@@ -78,6 +79,24 @@ class FakeSession {
 
   async #run() {
     try {
+      // A resumed session does not replay the script — it echoes what it was
+      // told and stops, which is what lets a test see that the engine really
+      // re-attached and with which task text.
+      if (this.spec.resume) {
+        this.events.push({
+          kind: 'session',
+          providerSessionId: this.spec.resume.providerSessionId,
+        });
+        this.events.push({ kind: 'text', text: `resumed: ${this.spec.task}` });
+        // Leaves a change behind so the resumed turn lands in review rather
+        // than "finished with nothing", which is what a real one would do.
+        const target = join(this.spec.cwd, 'resumed.txt');
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, 'picked back up\n', 'utf8');
+        this.events.push({ kind: 'tool', name: 'Write', input: { path: 'resumed.txt' }, status: 'ok' });
+        this.events.push({ kind: 'done' });
+        return;
+      }
       // Report what the engine handed us so a test can assert that contributed
       // tools and MCP servers actually reach a session, rather than only being
       // collected by the registry.
@@ -123,6 +142,19 @@ class FakeSession {
                 status: 'ok',
               });
             }
+            break;
+          }
+          case 'approve': {
+            const requestId = `req-${this.nextId++}`;
+            const answered = new Promise((resolve) => this.pending.set(requestId, resolve));
+            this.events.push({
+              kind: 'approve',
+              requestId,
+              tool: step.tool ?? 'Bash',
+              input: step.input ?? { command: step.command },
+            });
+            const decision = await answered;
+            this.events.push({ kind: 'text', text: `permission: ${decision}` });
             break;
           }
           case 'ask': {
@@ -183,7 +215,9 @@ export default {
       capabilities: {
         midRunQuestions: true,
         toolApproval: true,
-        resume: false,
+        // Off by default so the restart test still sees an unrevivable agent
+        // become ORPHANED. Park needs the opposite, and refuses without it.
+        resume: process.env['PIED_FAKE_RESUME'] === '1',
         interrupt: true,
         steer: true,
         structuredOutput: true,

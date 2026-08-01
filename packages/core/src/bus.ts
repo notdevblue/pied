@@ -78,6 +78,12 @@ export class CommandBus {
       case 'agent.interrupt':
         await engine.interrupt(command.agentId);
         return { ok: true } as const;
+      case 'agent.park':
+        await engine.park(command.agentId);
+        return { ok: true } as const;
+      case 'agent.resume':
+        await engine.resume(command.agentId);
+        return { ok: true } as const;
       case 'agent.discard':
         await engine.discard(command.agentId);
         return { ok: true } as const;

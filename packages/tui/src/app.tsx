@@ -13,7 +13,7 @@ import {
   setPiedHome,
   type ProjectEntry,
 } from '@pied/core';
-import type { AgentSnapshot, Command } from '@pied/shared';
+import { PARKABLE, type AgentSnapshot, type Command } from '@pied/shared';
 import { type ClientFactory, type ProjectView, useFleet } from './fleet.js';
 import { type FeedEntry, type Gate, buildFeed, defaultGate, gates } from './feed.js';
 import { eventsForAgent, transcriptLines } from './model.js';
@@ -381,6 +381,12 @@ export function App({
           focus: 0,
           choices: [
             cancel,
+            // "Not now" is a different answer from "no", and without it the only
+            // way to walk away from a prompt is to leave it sitting there.
+            {
+              label: 'park',
+              run: decide(() => exec(at, { type: 'agent.park', agentId: gate.agentId })),
+            },
             {
               label: 'deny',
               run: decide(() =>
@@ -616,6 +622,17 @@ export function App({
 
     if (screen.kind === 'agent' || screen.kind === 'pager') {
       const page = Math.max(1, rows - 6);
+      // Letters are safe on this screen for the same reason they are on the
+      // system panel and unsafe on the project screen: nothing is being typed.
+      if (screen.kind === 'agent') {
+        const a = project?.snapshot.agents.find((x) => x.agentId === screen.agentId);
+        if (input === 'p' && a && PARKABLE.includes(a.state)) {
+          return exec(screen.dir, { type: 'agent.park', agentId: screen.agentId });
+        }
+        if (input === 'r' && a?.state === 'PARKED') {
+          return exec(screen.dir, { type: 'agent.resume', agentId: screen.agentId });
+        }
+      }
       if (key.escape || input === 'q') {
         return setScreen(
           screen.kind === 'agent'

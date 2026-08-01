@@ -67,6 +67,8 @@ work
   pied deny   <agentId> <requestId> ["<why>"]
   pied diff   <agentId> [file]
   pied approve <agentId>          approve the publish (push/submit)
+  pied park   <agentId>           stop it and keep the workspace; resume later
+  pied resume <agentId>           pick a parked agent back up
   pied discard <agentId>
   pied confirm|reject <approvalId>  decide an extension's outbound action
 
@@ -557,6 +559,22 @@ async function main(argv: string[]): Promise<number> {
         });
         if (asJson) emitJson({ ok: true });
         else emitLine(cmd === 'confirm' ? 'approved' : 'denied');
+        return 0;
+      }
+
+      case 'park': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        await client.execute({ type: 'agent.park', agentId });
+        if (asJson) emitJson({ ok: true });
+        else emitLine('parked. its workspace is still held — `pied resume` picks it back up.');
+        return 0;
+      }
+
+      case 'resume': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        await client.execute({ type: 'agent.resume', agentId });
+        if (asJson) emitJson({ ok: true });
+        else emitLine('resumed');
         return 0;
       }
 

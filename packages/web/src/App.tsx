@@ -204,6 +204,8 @@ export default function App() {
             })
           }
           onDiscard={() => run(() => execute({ type: 'agent.discard', agentId: agent.agentId }))}
+          onPark={() => run(() => execute({ type: 'agent.park', agentId: agent.agentId }))}
+          onResume={() => run(() => execute({ type: 'agent.resume', agentId: agent.agentId }))}
         />
       ) : (
         <section className="empty">

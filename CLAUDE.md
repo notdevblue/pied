@@ -89,6 +89,25 @@ packages/
 
 ## Things that look wrong and are not
 
+- **`agent.autoAllow` satisfies a `humanGate: true` command from config, and
+  invariant 2 still holds.** That invariant is about granting an *origin* a gate
+  it does not have — no flag lets MCP approve a publish, and none exists. This
+  is the operator pre-committing their own decision about their own machine, and
+  it is pre-committed in public: the request is logged, and the response is
+  logged with `origin: 'system'` and the pattern that fired. `autoallow.ts`
+  refuses anything but `Bash`, refuses any command containing shell syntax, and
+  runs the layer-2 guard first — so no pattern, however broad, reaches a publish
+  verb. `pied doctor` prints the list verbatim whenever it is not empty.
+- **`PARKED` is a separate state from `ORPHANED`** even though both mean "no
+  live session, workspace still leased". ORPHANED says the session died and
+  nobody chose that; reusing it for a deliberate stop would make the log claim
+  an accident. `Engine.park` refuses when the provider cannot resume, because a
+  parked agent that can never re-attach is a discard wearing a friendlier name.
+- **`#workspaces` is a cache and the projection is the record.** Reading only
+  the map made a restarted daemon unable to find a lease it still held, so
+  `discard` reported success and left the worktree behind. `#workspaceFor`
+  re-acquires by task id — `WorkspaceProvider.acquire` is re-entrant for exactly
+  this reason.
 - **`engine.ts` never re-validates transitions on replay.** Validation happens
   once, at write time. Re-checking during replay would make an old log
   un-replayable the day a rule changes.
@@ -337,6 +356,8 @@ Rules:
 ./pied diff <agentId> [file]
 ./pied approve <agentId>               approves the publish
 ./pied confirm|reject <approvalId>     decides an extension's outbound action
+./pied park <agentId>                   stop it, keep the workspace, resume later
+./pied resume <agentId>                 pick a parked agent back up
 ./pied discard <agentId>
 ```
 
