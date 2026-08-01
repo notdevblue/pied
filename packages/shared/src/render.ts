@@ -44,11 +44,24 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
       return { category: 'ask', text: `? ${e.question}` };
     case 'agent.approvalRequested':
       return { category: 'ask', text: `? permission: ${e.tool}` };
-    case 'agent.responded':
-      return {
-        category: 'answer',
-        text: `you: ${e.response.type === 'answer' ? e.response.text : e.response.type}`,
-      };
+    case 'agent.responded': {
+      const what = e.response.type === 'answer' ? e.response.text : e.response.type;
+      // "you:" has to be true. The engine answers on its own in two cases — a
+      // standing permission fired, or a dying session had its questions
+      // withdrawn — and labelling either as the user's decision would make the
+      // one place you go to ask "what did my allow list let through" say the
+      // wrong thing.
+      if (e.origin === 'system') {
+        return {
+          category: 'answer',
+          text:
+            e.autoAllowPattern === undefined
+              ? `auto: ${what}${e.response.type === 'deny' && e.response.message ? ` — ${e.response.message}` : ''}`
+              : `auto: ${what} — matched autoAllow "${e.autoAllowPattern}"`,
+        };
+      }
+      return { category: 'answer', text: `you: ${what}` };
+    }
     case 'agent.state':
       return { category: 'state', text: `${e.from} → ${e.to}${e.reason ? ` (${e.reason})` : ''}` };
     case 'guard.denied':

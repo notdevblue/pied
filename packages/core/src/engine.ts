@@ -918,14 +918,19 @@ export class Engine {
       );
     }
 
-    const ok = await this.#reattach(
+    // RUNNING *before* the re-attach, not after. `#reattach` starts the pump,
+    // and a session that asks something immediately would try
+    // PARKED -> BLOCKED_ON_USER — illegal, swallowed as a debug line, and then
+    // overwritten by a RUNNING that arrives late. The agent would sit in RUNNING
+    // holding a request it never advertised. Going the other way costs nothing:
+    // a failed re-attach reports ORPHANED, and RUNNING -> ORPHANED is legal.
+    this.#transition(agentId, 'RUNNING', 'resumed by the user');
+    await this.#reattach(
       agent,
       'resume failed: provider cannot resume',
       'this agent was parked before the request was decided',
       RESUME_TASK,
     );
-    // A failed re-attach already moved it to ORPHANED and said why.
-    if (ok) this.#transition(agentId, 'RUNNING', 'resumed by the user');
   }
 
   async discard(agentId: string): Promise<void> {

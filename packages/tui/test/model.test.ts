@@ -7,7 +7,7 @@ import type {
   TaskSpec,
 } from '@pied/shared';
 import { buildFeed, defaultGate, gates, isGate, summarise } from '../src/feed.js';
-import { fit, visibleSlice, wrap } from '../src/model.js';
+import { fit, transcriptLines, visibleSlice, wrap } from '../src/model.js';
 import { EMPTY_DRAFT, applyKey } from '../src/input.js';
 import { detectTheme } from '../src/theme.js';
 import { resolveTheme } from '../src/settings.js';
@@ -236,5 +236,48 @@ describe('theme resolution', () => {
     expect(resolveTheme({ theme: 'dark' }, { PIED_TUI_THEME: 'light' })).toBe('light');
     expect(resolveTheme({ theme: 'light' }, {})).toBe('light');
     expect(resolveTheme({ theme: 'auto' }, { COLORFGBG: '0;15' })).toBe('light');
+  });
+});
+
+/**
+ * "you:" has to be true.
+ *
+ * The engine answers on its own in two cases — a standing permission fired, or
+ * a dying session had its questions withdrawn — and the transcript is where a
+ * user goes to ask what their allow list let through. A line claiming they
+ * approved it would make that question unanswerable outside the raw JSON.
+ */
+describe('who answered', () => {
+  function line(over: Record<string, unknown>): string {
+    return transcriptLines(
+      [
+        ev({
+          type: 'agent.responded',
+          agentId: 'a',
+          requestId: 'r1',
+          response: { type: 'approve' },
+          ...over,
+        }),
+      ],
+      200,
+    )
+      .map((l) => l.text)
+      .join(' ');
+  }
+
+  it('names the pattern when a standing permission decided', () => {
+    const text = line({ origin: 'system', autoAllowPattern: 'npm run *' });
+    expect(text).not.toContain('you:');
+    expect(text).toContain('npm run *');
+  });
+
+  it('still does not say "you" for a withdrawal nobody chose', () => {
+    expect(
+      line({ origin: 'system', response: { type: 'deny', message: 'the daemon restarted' } }),
+    ).not.toContain('you:');
+  });
+
+  it('says "you" when a person actually decided', () => {
+    expect(line({ origin: 'cli' })).toContain('you:');
   });
 });

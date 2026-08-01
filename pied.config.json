@@ -1,15 +1,5 @@
 {
   "workspace": {
     "setup": "npm ci"
-  },
-  "agent": {
-    "autoAllow": [
-      "npm run *",
-      "npm ci",
-      "npx tsc --noEmit",
-      "git status",
-      "git diff",
-      "git log --oneline -20"
-    ]
   }
 }
