@@ -20,7 +20,21 @@ describe('what a worker is told', () => {
     expect(text).toMatch(/before you report this done/i);
   });
 
-  it('leaves the instruction alone when there is nothing to validate with', () => {
-    expect(workerTask(BASE)).toBe(BASE.instruction);
+  it('keeps the user’s words first and adds nothing else without a reason to', () => {
+    const text = workerTask(BASE);
+    expect(text.startsWith(BASE.instruction)).toBe(true);
+    expect(text).not.toMatch(/before you report this done/i);
+  });
+
+  /**
+   * Every observed worker wrapped its commands as `cd "<workspace>" && …`. The
+   * `cd` is redundant, and it is not only noise: a chained command can never be
+   * eligible for `agent.autoAllow`, so the hedge alone was enough to stop a
+   * standing permission from ever firing.
+   */
+  it('tells the worker it is already standing in its workspace', () => {
+    for (const spec of [BASE, { ...BASE, validateCommand: 'npm test' }]) {
+      expect(workerTask(spec)).toMatch(/already running inside your own workspace/i);
+    }
   });
 });

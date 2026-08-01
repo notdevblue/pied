@@ -54,14 +54,30 @@ import { runShell, tail } from './shell.js';
  * the stored `spec.instruction` so the log keeps the user's words.
  */
 export function workerTask(spec: TaskSpec): string {
-  if (spec.validateCommand === undefined) return spec.instruction;
-  return (
-    `${spec.instruction}\n\n` +
-    `Before you report this done, run \`${spec.validateCommand}\` in this workspace and ` +
-    `include its actual result. If it fails, fix the cause and run it again. ` +
-    `Do not describe the change as working on the strength of having written it.`
-  );
+  const parts = [spec.instruction, CWD_NOTE];
+  if (spec.validateCommand !== undefined) {
+    parts.push(
+      `Before you report this done, run \`${spec.validateCommand}\` and include its actual ` +
+        `result. If it fails, fix the cause and run it again. Do not describe the change as ` +
+        `working on the strength of having written it.`,
+    );
+  }
+  return parts.join('\n\n');
 }
+
+/**
+ * Told where it already is.
+ *
+ * Every observed worker wrapped its commands as `cd "<workspace>" && …` — the
+ * `cd` is redundant, since the session's cwd is the workspace, but the agent has
+ * no way to know that and hedges. The cost is not cosmetic: a chained command is
+ * never eligible for `agent.autoAllow` (see `autoallow.ts`), so the hedge alone
+ * was enough to make a standing permission never fire.
+ */
+const CWD_NOTE =
+  'You are already running inside your own workspace — it is this session\'s working ' +
+  'directory, and nothing else is using it. Run commands plainly (`npm run typecheck`) ' +
+  'rather than prefixing them with `cd`.';
 
 /**
  * What a resumed agent is told, instead of its original task.
