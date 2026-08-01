@@ -98,6 +98,16 @@ packages/
   refuses anything but `Bash`, refuses any command containing shell syntax, and
   runs the layer-2 guard first — so no pattern, however broad, reaches a publish
   verb. `pied doctor` prints the list verbatim whenever it is not empty.
+- **`workerTask` tells the agent about its own environment, and that is not
+  prompt bloat.** Workers hedge — `cd "<workspace>" && …` and a trailing
+  `2>&1` — because they cannot see that the cwd is already the workspace or that
+  the Bash tool already returns stderr. Both hedges make a command chained or
+  redirected, which `agent.autoAllow` never accepts, so between them they kept a
+  standing permission from firing once across a real run. Fixing it here rather
+  than in the guard is deliberate: rule 2 in `autoallow.ts` is what makes the
+  feature safe, and `npm run build > ~/.ssh/authorized_keys` is what relaxing it
+  would cost. The same note rides on a resume, because a resumed session is a
+  new session and hedges identically.
 - **`PARKED` is a separate state from `ORPHANED`** even though both mean "no
   live session, workspace still leased". ORPHANED says the session died and
   nobody chose that; reusing it for a deliberate stop would make the log claim

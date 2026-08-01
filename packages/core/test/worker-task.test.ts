@@ -27,14 +27,19 @@ describe('what a worker is told', () => {
   });
 
   /**
-   * Every observed worker wrapped its commands as `cd "<workspace>" && …`. The
-   * `cd` is redundant, and it is not only noise: a chained command can never be
-   * eligible for `agent.autoAllow`, so the hedge alone was enough to stop a
-   * standing permission from ever firing.
+   * Two hedges, one cost.
+   *
+   * Workers wrapped commands as `cd "<workspace>" && …` and appended `2>&1`.
+   * Both are redundant — the cwd is the workspace, and the Bash tool returns
+   * stderr either way — and both make a command chained or redirected, which
+   * `agent.autoAllow` never accepts. Between them they were enough to stop a
+   * standing permission from firing once across a real run.
    */
-  it('tells the worker it is already standing in its workspace', () => {
+  it('tells the worker what it does not have to hedge against', () => {
     for (const spec of [BASE, { ...BASE, validateCommand: 'npm test' }]) {
-      expect(workerTask(spec)).toMatch(/already running inside your own workspace/i);
+      const text = workerTask(spec);
+      expect(text).toMatch(/already running inside your own workspace/i);
+      expect(text).toMatch(/2>&1/);
     }
   });
 });

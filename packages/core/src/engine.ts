@@ -66,18 +66,31 @@ export function workerTask(spec: TaskSpec): string {
 }
 
 /**
- * Told where it already is.
+ * Told where it already is, and what it does not have to spell out.
  *
- * Every observed worker wrapped its commands as `cd "<workspace>" && …` — the
- * `cd` is redundant, since the session's cwd is the workspace, but the agent has
- * no way to know that and hedges. The cost is not cosmetic: a chained command is
- * never eligible for `agent.autoAllow` (see `autoallow.ts`), so the hedge alone
- * was enough to make a standing permission never fire.
+ * Both habits here are hedges an agent makes because it cannot see its own
+ * environment, and both are expensive for the same reason. Every observed
+ * worker wrapped commands as `cd "<workspace>" && …`, and most appended
+ * `2>&1`. Neither does anything: the session's cwd *is* the workspace, and the
+ * Bash tool already returns stderr — measured, both here and in a worker's own
+ * transcript, on a failing command as well as a passing one.
+ *
+ * The cost is not cosmetic. A chained or redirected command is never eligible
+ * for `agent.autoAllow` (see `autoallow.ts`, rule 2), so these two hedges alone
+ * were enough to make a standing permission never fire once across a real run.
+ * The fix belongs here rather than in the guard: relaxing rule 2 to admit `&&`
+ * or `>` would trade the thing that makes the feature safe for the thing that
+ * makes it convenient, and `npm run build > ~/.ssh/authorized_keys` is what
+ * that trade costs.
  */
 const CWD_NOTE =
+  'Two things about this environment, so you do not have to hedge against them. ' +
   'You are already running inside your own workspace — it is this session\'s working ' +
-  'directory, and nothing else is using it. Run commands plainly (`npm run typecheck`) ' +
-  'rather than prefixing them with `cd`.';
+  'directory and nothing else is using it, so run commands plainly ' +
+  '(`npm run typecheck`) rather than prefixing them with `cd`. And the Bash tool ' +
+  'already returns stderr along with stdout, on failure as well as success, so do ' +
+  'not append `2>&1`. Plain commands are also the ones the user can pre-approve; ' +
+  'chaining or redirecting one puts it back in front of a person.';
 
 /**
  * What a resumed agent is told, instead of its original task.
@@ -86,12 +99,16 @@ const CWD_NOTE =
  * done half of it. What the agent genuinely cannot know is that it was stopped
  * on purpose, that its last tool call was cut off rather than refused on the
  * merits, and that the workspace is therefore in whatever state that left.
+ *
+ * `CWD_NOTE` rides along because a resumed session is still a new session: it
+ * inherits none of the previous one's context and will hedge exactly the same
+ * way unless told not to.
  */
 const RESUME_TASK =
   'You were paused by the user and your session was closed; you are now resumed. ' +
   'The task has not changed and nobody has rejected your work. Your last action may ' +
   'have been cut short, so check the state of the workspace before you rely on it, ' +
-  'then carry on from where you left off.';
+  `then carry on from where you left off.\n\n${CWD_NOTE}`;
 
 export class EngineError extends Error {
   readonly code: string;
