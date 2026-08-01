@@ -106,6 +106,7 @@ describe('engine end to end', () => {
     if (savedScript === undefined) delete process.env['PIED_FAKE_SCRIPT'];
     else process.env['PIED_FAKE_SCRIPT'] = savedScript;
     delete process.env['PIED_FAKE_RESUME'];
+    delete process.env['PIED_FAKE_SCRIPT_RESUME'];
     // Windows keeps a directory locked for a moment after a process that had it
     // as its cwd exits — workspace.setup spawns one. Retry rather than fail the
     // test on cleanup.
@@ -437,6 +438,71 @@ describe('engine end to end', () => {
     expect(responses).toHaveLength(1);
     expect(responses[0]!.origin).toBe('system');
     expect(responses[0]!.autoAllowPattern).toBe('npm run *');
+  });
+
+  /**
+   * An auto-approval has to end where a human answer ends: RUNNING.
+   *
+   * `BLOCKED_ON_USER` was kept honest by two halves — the engine sets it when a
+   * request goes up, `respondTool` clears it when a person answers. Auto-allow
+   * is a third path that answers without going through `respondTool`, and it is
+   * invisible while the agent was RUNNING beforehand (`#transition` ignores
+   * from === to). A restart is where it shows: recovery deliberately leaves a
+   * recovered agent in BLOCKED_ON_USER, and a live run then spent minutes
+   * editing files and running tests while reporting itself as waiting on a
+   * person who had nothing to answer.
+   */
+  it('leaves an auto-approved agent running, even when it was recovered as blocked', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: ['npm run *'] } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_RESUME'] = '1';
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-blocked' },
+      { kind: 'ask', question: 'hold here' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'BLOCKED_ON_USER',
+      'the agent to block',
+    );
+
+    // A restart brings it back still BLOCKED_ON_USER, with the dead question
+    // withdrawn — that is the state nothing else clears.
+    await rt.dispose();
+    runtime = undefined;
+    process.env['PIED_FAKE_SCRIPT_RESUME'] = JSON.stringify([
+      { kind: 'approve', command: 'npm run typecheck' },
+      { kind: 'done' },
+    ]);
+    // No assertion on the state right after boot: recovery leaves it
+    // BLOCKED_ON_USER, but the resumed session can auto-approve and move on
+    // before the next line runs. The transition log below is the durable
+    // record, and it is what the claim is actually about.
+    const rt2 = await boot();
+    await waitFor(
+      () => rt2.engine.status(),
+      (s) => agentOf(s, agentId).state !== 'BLOCKED_ON_USER',
+      'the auto-approval to put it back to work',
+    );
+
+    // Asserting on the transition rather than on "not blocked any more": the
+    // end of the turn moves it too, so a bare state check would pass with the
+    // bug still in. Without the fix this reads BLOCKED_ON_USER -> READY_FOR_REVIEW,
+    // and the agent was never recorded as working at all.
+    const transitions = [...rt2.log.read(0)]
+      .filter((e) => e.event.type === 'agent.state')
+      .map((e) => e.event as { from: string; to: string });
+    expect(transitions).toContainEqual(
+      expect.objectContaining({ from: 'BLOCKED_ON_USER', to: 'RUNNING' }),
+    );
+    await rt2.bus.execute({ type: 'agent.discard', agentId }, 'cli');
   });
 
   it('refuses to release a workspace as published when nothing was pushed', async () => {

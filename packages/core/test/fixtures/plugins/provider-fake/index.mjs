@@ -79,15 +79,23 @@ class FakeSession {
 
   async #run() {
     try {
-      // A resumed session does not replay the script — it echoes what it was
-      // told and stops, which is what lets a test see that the engine really
-      // re-attached and with which task text.
+      // A resumed session echoes what it was told rather than replaying the
+      // original script, which is what lets a test see that the engine really
+      // re-attached and with which task text. PIED_FAKE_SCRIPT_RESUME gives a
+      // test steps to run after that echo — without it, a resumed session could
+      // never be scripted, and a bug that only shows on the recovery path would
+      // have nothing to reproduce it.
       if (this.spec.resume) {
         this.events.push({
           kind: 'session',
           providerSessionId: this.spec.resume.providerSessionId,
         });
         this.events.push({ kind: 'text', text: `resumed: ${this.spec.task}` });
+        const scripted = process.env['PIED_FAKE_SCRIPT_RESUME'];
+        if (scripted) {
+          await this.#steps(JSON.parse(scripted));
+          return;
+        }
         // Leaves a change behind so the resumed turn lands in review rather
         // than "finished with nothing", which is what a real one would do.
         const target = join(this.spec.cwd, 'resumed.txt');
@@ -104,7 +112,16 @@ class FakeSession {
         kind: 'text',
         text: `spec.tools=${(this.spec.tools ?? []).map((t) => t.definition.name).join(',')} spec.mcpServers=${Object.keys(this.spec.mcpServers ?? {}).join(',')}`,
       });
-      for (const step of loadScript(this.spec.guard.readOnly === true)) {
+      await this.#steps(loadScript(this.spec.guard.readOnly === true));
+    } catch (err) {
+      this.events.push({ kind: 'error', message: String(err) });
+    }
+  }
+
+  /** One script, whether it came from a fresh start or from a resume. */
+  async #steps(script) {
+    try {
+      for (const step of script) {
         switch (step.kind) {
           case 'session':
             this.events.push({ kind: 'session', providerSessionId: step.providerSessionId });

@@ -757,6 +757,15 @@ export class Engine {
       response: { type: 'approve' },
       autoAllowPattern: pattern,
     });
+    // Same ending as `respondTool`, and for the same reason: a request has been
+    // answered, so the agent is working again. Usually a no-op, since the state
+    // was RUNNING before the request and #transition ignores from === to. It
+    // matters after a restart, which leaves a recovered agent in
+    // BLOCKED_ON_USER on purpose — without this the auto-allow path answers
+    // every request and never restores RUNNING, so an agent editing files and
+    // running tests reports itself as waiting on a person who has nothing to
+    // answer.
+    this.#safeTransition(agentId, 'RUNNING');
   }
 
   /** The task's own effort if it named one, otherwise whatever the config says. */
