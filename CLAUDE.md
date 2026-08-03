@@ -89,6 +89,19 @@ packages/
 
 ## Things that look wrong and are not
 
+- **`vcs-git` writes a `pre-push` hook, and it is a speed bump, not a gate.**
+  A worker on a provider that cannot be guarded — `codex` has no
+  pre-execution hook at all — can run `git push` itself. A bare one is
+  harmless: no upstream, so it lands on `<prefix><task>` and a person still
+  merges. An explicit `git push origin HEAD:master` is not, and branch
+  protection cannot catch it here — measured: the protection and ruleset
+  endpoints both answer 403 on this plan, and a dry-run push to master reports
+  it would land. So the net goes in the weakest of the three possible places.
+  **`--no-verify` bypasses it**, and an agent that reads the refusal can read
+  that too; it is written down so nobody mistakes it for a boundary and stops
+  looking for a real one. Scoped to linked worktrees, so the user’s own pushes
+  are untouched, and a `pre-push` somebody else wrote is never overwritten —
+  `doctor` reports that instead.
 - **`provider-codex` says `guard: 'none'` and means it — nothing stops a
   worker on it from pushing.** `codex exec` has no pre-execution approval hook,
   only `--sandbox`, which is a filesystem policy; whether it blocks network

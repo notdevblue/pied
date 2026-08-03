@@ -11,6 +11,7 @@ import {
   type WorkspaceProvider,
 } from '@pied/plugin-api';
 import { git, gitOk, gitOut } from './git.js';
+import { ensurePrePushHook, type HookState } from './hooks.js';
 
 /**
  * Git workspace isolation via `git worktree`.
@@ -105,6 +106,30 @@ class GitWorkspaceProvider implements WorkspaceProvider {
     return join(this.#root, slug(taskId));
   }
 
+  /** Where hooks actually live — shared by every worktree, not per-worktree. */
+  async #commonDir(): Promise<string | undefined> {
+    const r = await git(this.#repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const out = r.stdout.trim();
+    return r.code === 0 && out.length > 0 ? out : undefined;
+  }
+
+  async #installHook(): Promise<HookState | undefined> {
+    try {
+      const common = await this.#commonDir();
+      if (common === undefined) return undefined;
+      const state = await ensurePrePushHook(common, this.#prefix);
+      if (state === 'foreign') {
+        this.#host.logger.warn('left an existing pre-push hook alone', { repo: this.#repo });
+      }
+      return state;
+    } catch (err) {
+      this.#host.logger.warn('could not install the pre-push hook', {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
+  }
+
   async capacity(): Promise<WorkspaceCapacity> {
     // Worktrees are cheap and unmetered; nothing to ration.
     return { available: null, total: null };
@@ -151,6 +176,30 @@ class GitWorkspaceProvider implements WorkspaceProvider {
           automatable: false,
           reason: 'Only the user knows the correct remote URL.',
         },
+      });
+    }
+
+    // Installed here as well as on acquire, so `pied doctor` on a cold clone
+    // puts it in place rather than only reporting that it is missing.
+    const hook = await this.#installHook();
+    if (hook === 'foreign') {
+      issues.push({
+        id: 'vcs.git.prePushHook',
+        status: 'warn',
+        detail:
+          `${this.#repo} already has a pre-push hook that Pied did not write, so it was left alone. ` +
+          'Without that hook, an agent on a provider that cannot be guarded — `codex` — can push ' +
+          'anywhere it names, not only its own branch.',
+        // No command: merging two hooks is editing, and only the user knows
+        // what theirs is for.
+      });
+    } else if (hook === undefined) {
+      issues.push({
+        id: 'vcs.git.prePushHook',
+        status: 'warn',
+        detail:
+          'could not install the pre-push hook that keeps an agent push on its own branch; ' +
+          'see the daemon log for why',
       });
     }
 
@@ -208,6 +257,11 @@ class GitWorkspaceProvider implements WorkspaceProvider {
 
     // Re-acquiring the same task reuses its worktree rather than failing —
     // this is the path a restarted daemon takes when it still holds the lease.
+    // Before the worktree exists, so the hook is in place for its first push.
+    // Best-effort: a workspace that cannot be provisioned is a real failure and
+    // a speed bump that could not be installed is not, so this never throws.
+    await this.#installHook();
+
     const existing = await git(this.#repo, ['worktree', 'list', '--porcelain']);
     const fresh = !parseWorktrees(existing.stdout).some((w) => samePath(w.path, root));
     if (fresh) {
