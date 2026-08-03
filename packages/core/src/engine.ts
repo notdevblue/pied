@@ -58,9 +58,12 @@ export function workerTask(spec: TaskSpec): string {
   const parts = [spec.instruction, CWD_NOTE];
   if (spec.validateCommand !== undefined) {
     parts.push(
-      `Before you report this done, run \`${spec.validateCommand}\` and include its actual ` +
-        `result. If it fails, fix the cause and run it again. Do not describe the change as ` +
-        `working on the strength of having written it.`,
+      `This project's check is \`${spec.validateCommand}\`. Pied runs it for you when your turn ` +
+        `ends, in this workspace, and your work does not reach review until it passes — so there ` +
+        `is no benefit to running the whole thing yourself, and a real cost: several agents ` +
+        `running it at once is slow enough to make it fail for reasons that have nothing to do ` +
+        `with any of them. While you work, check the part you changed (one test file, one ` +
+        `package) rather than the lot. If the full check fails you will be told, with its output.`,
     );
   }
   return parts.join('\n\n');

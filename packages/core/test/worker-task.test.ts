@@ -17,13 +17,18 @@ describe('what a worker is told', () => {
     const text = workerTask({ ...BASE, validateCommand: 'npm test' });
     expect(text).toContain(BASE.instruction);
     expect(text).toContain('npm test');
-    expect(text).toMatch(/before you report this done/i);
+    // It names the check and says who runs it. Telling the agent to run the
+    // whole suite itself is what it used to say, and with several agents that
+    // is several concurrent suites — slow enough to fail for reasons none of
+    // them caused. The core runs it once, serialised.
+    expect(text).toMatch(/Pied runs it for you/i);
+    expect(text).toMatch(/rather than the lot/i);
   });
 
   it('keeps the user’s words first and adds nothing else without a reason to', () => {
     const text = workerTask(BASE);
     expect(text.startsWith(BASE.instruction)).toBe(true);
-    expect(text).not.toMatch(/before you report this done/i);
+    expect(text).not.toMatch(/Pied runs it for you/i);
   });
 
   /**

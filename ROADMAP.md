@@ -153,15 +153,21 @@ Small, real, and each one found by using the thing rather than reading it.
 - **Validations run one at a time, across every agent.** A `validateCommand`
   is usually a whole test suite and the core runs one per agent as its turn
   ends, so four agents meant four concurrent suites: three passed, one failed,
-  a different test each time. `Engine` serialises them now — the fourth agent
-  waits, which costs wall-clock and buys an answer about the change rather than
-  about the machine. Not configurable; see AGENTS.md for why.
+  a different test each time. `Engine` serialises them now. Not configurable;
+  see AGENTS.md.
 - **`pied validate <agentId>` exists because a verdict can be wrong about the
   machine.** An agent that spent its two automatic retries on a flaky test used
-  to carry "did not pass" for good, and the only ways on were believing a badge
-  known to be wrong or discarding the work. Asking again resets the retry
-  budget: those attempts stop an agent looping on its own build, they are not a
-  quota on how often the truth may be checked.
+  to carry "did not pass" for good. Asking again resets the budget: those
+  attempts stop an agent looping on its own build, they are not a quota on how
+  often the truth may be checked.
+- **The pty test is out of `npm test`, and that is a retreat.** Four fixes went
+  in before this one — polls for sleeps, a settle condition a blank screen had
+  satisfied, wider bounds, serialised validations — and it still lost when a
+  daemon and four agent sessions shared the machine. It runs on demand
+  (`npm run test:pty`) rather than on every agent's turn, because a slow render
+  charged to an agent as a build failure is worse than a gap in what the gate
+  covers. The gap is real: nothing now runs that test automatically, and it is
+  the only thing that has ever caught a TUI defect.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps

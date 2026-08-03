@@ -21,9 +21,11 @@
     "dev": "tsc --build --watch",
     "clean": "tsc --build --clean",
     "typecheck": "tsc --build --force && npm run typecheck -w @pied/web",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"**/pty.test.ts\"",
     "test:watch": "vitest",
-    "pied": "node packages/cli/dist/bin.js"
+    "pied": "node packages/cli/dist/bin.js",
+    "test:pty": "vitest run packages/tui/test/pty.test.ts",
+    "test:all": "npm test && npm run test:pty"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

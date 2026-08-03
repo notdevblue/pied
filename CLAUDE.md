@@ -41,12 +41,16 @@ setup.
 npm test                 # 256 tests, no network, no real model calls
 ```
 
-The suite includes an end-to-end run of `pied tui` under a pseudo terminal
-against a real daemon, reading the screen back through a terminal emulator. It
-skips itself when the pty prebuild is missing for a platform — an optional
-native dependency must not turn `npm test` red for work unrelated to the
-terminal — so check for `pied tui, in a terminal` in the output before trusting
-a green run on a change to that surface.
+`npm run test:pty` is separate, and deliberately not part of `npm test`. It
+runs `pied tui` under a pseudo terminal against a real daemon and reads the
+screen back through a terminal emulator, so it owns two processes and is the
+only test whose result depends on how busy the machine is. That was a nuisance
+until the core began running `validateCommand` for every agent, at which point
+a slow render became a build failure charged to an agent that had not touched
+the terminal and could not reproduce it. Run it yourself before merging a
+change to that surface — it found four defects on its first run that neither
+typechecking nor ink's test renderer could see. It still skips itself when the
+pty prebuild is missing for a platform.
 
 ## The four invariants
 
