@@ -11,6 +11,7 @@
     "packages/core",
     "packages/cli",
     "packages/tui",
+    "packages/mcp",
     "packages/web",
     "packages/plugins/*"
   ],
