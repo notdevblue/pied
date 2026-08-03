@@ -211,7 +211,13 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       expect(text(), `waited ${timeoutMs}ms for the screen to show it`).toContain(want);
     };
 
-    await wait(2500);
+    // Waited for, not slept through. This was 2500ms, which is plenty on an
+    // idle machine and not remotely enough with four agents running the whole
+    // suite at once — and what it produced was a blank screen that every later
+    // assertion then read as a missing feature. The startup cost is a daemon
+    // connection and a first render, so the honest condition is "it drew
+    // something".
+    await until(() => screen().some((l) => l.trim().length > 0), 30_000);
     return { child, term, screen, press, type, text, see, until };
   }
 
@@ -380,7 +386,14 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       // The condition is the reflow, not a string: `⏎ send` was already on the
       // 100-column screen, so polling for it returned instantly and read a
       // frame still holding 68-character lines.
-      await t.until(() => t.screen().every((l) => l.length <= 60));
+      // Both halves, and the second one is why: a blank screen satisfies
+      // "every line fits", so waiting on the reflow alone passed instantly
+      // against a frame the TUI had not drawn yet, and the real assertion then
+      // failed on emptiness. A settle condition that the degenerate case
+      // satisfies is not a settle condition.
+      await t.until(
+        () => t.text().includes('⏎ send') && t.screen().every((l) => l.length <= 60),
+      );
       lines = t.screen();
       expect(lines).toHaveLength(18);
       for (const l of lines) expect(l.length).toBeLessThanOrEqual(60);

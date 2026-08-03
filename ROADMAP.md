@@ -150,15 +150,20 @@ Small, real, and each one found by using the thing rather than reading it.
   agent in a project, so "this one may run the test suite unattended, that one
   may not" is not expressible. Fine while the list holds build and test
   commands; a problem the first time someone wants a wider list for one task.
-- **A flaky test is now an agent's problem, not just a nuisance.** The pty
-  test lost about one full-suite run in three to fixed render delays. That was
-  filed as cosmetic until the core started running `validateCommand` itself:
-  the first real dispatch after that had an agent handed a failure from
-  `pty.test.ts`, in a package it had not touched, which it could not fix and
-  which burned its retries. The delays are polls now and three consecutive full
-  runs are clean, but the lesson generalises — **every flaky test in this
-  repository is a tax on every dispatched agent**, and there is nothing that
-  tells them apart from a real failure.
+- **`validateCommand` makes N agents run the whole suite at once, and the
+  suite does not survive it.** The core runs the check when a turn ends, so
+  four dispatched agents means four concurrent `npm run typecheck && npm test`,
+  each of which itself runs 33 files in parallel and spawns real daemons and
+  pseudo terminals. Measured: four concurrent suites, three pass, one fails —
+  and a different test each time. That is now an ordinary operating condition
+  rather than an exotic one.
+  Two things follow, and only the first is done. The pty test's fixed render
+  delays are polls now (it was the one biting first, and a blank screen was
+  being read as a settled one). The general problem is not: every remaining
+  race in this suite is a tax on every dispatched agent, charged as a build
+  failure it did not cause, cannot fix, and burns both retries on. Scoping a
+  task's `validateCommand` to what it touched would dodge it; making the suite
+  concurrency-safe would fix it.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps
