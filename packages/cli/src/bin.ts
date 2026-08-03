@@ -68,6 +68,7 @@ work
   pied deny   <agentId> <requestId> ["<why>"]
   pied diff   <agentId> [file]
   pied approve <agentId>          approve the publish (push/submit)
+  pied validate <agentId>         run its validate command again
   pied park   <agentId>           stop it and keep the workspace; resume later
   pied resume <agentId>           pick a parked agent back up
   pied discard <agentId>
@@ -612,6 +613,14 @@ async function main(argv: string[]): Promise<number> {
         if (asJson) emitJson({ ok: true });
         else emitLine(cmd === 'confirm' ? 'approved' : 'denied');
         return 0;
+      }
+
+      case 'validate': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        const r = await client.execute({ type: 'agent.validate', agentId });
+        if (asJson) emitJson(r);
+        else emitLine(r.detail);
+        return r.ok ? 0 : 1;
       }
 
       case 'park': {

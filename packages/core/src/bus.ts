@@ -99,6 +99,8 @@ export class CommandBus {
       case 'agent.resume':
         await engine.resume(command.agentId);
         return { ok: true } as const;
+      case 'agent.validate':
+        return engine.revalidate(command.agentId);
       case 'agent.discard':
         await engine.discard(command.agentId);
         return { ok: true } as const;

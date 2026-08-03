@@ -197,7 +197,12 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
      * retries. The bound is generous because being slow costs a second and
      * being wrong costs an agent two turns.
      */
-    const until = async (ready: () => boolean, timeoutMs = 8000): Promise<boolean> => {
+    // 30s, not 8. A poll costs nothing when the answer is already there — it
+    // returns on the first check — so the bound is not a delay, it is how much
+    // contention the test tolerates before calling a slow render a broken one.
+    // Eight seconds was enough alone and not enough sharing a machine with the
+    // other 32 files in this suite, which is the only way it ever runs.
+    const until = async (ready: () => boolean, timeoutMs = 30_000): Promise<boolean> => {
       const deadline = Date.now() + timeoutMs;
       for (;;) {
         if (ready()) return true;
@@ -206,7 +211,7 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       }
     };
 
-    const see = async (want: string, timeoutMs = 8000): Promise<void> => {
+    const see = async (want: string, timeoutMs = 30_000): Promise<void> => {
       if (await until(() => text().includes(want), timeoutMs)) return;
       expect(text(), `waited ${timeoutMs}ms for the screen to show it`).toContain(want);
     };

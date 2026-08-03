@@ -93,6 +93,16 @@ export type Command =
   | { readonly type: 'agent.park'; readonly agentId: string }
   | { readonly type: 'agent.resume'; readonly agentId: string }
   | { readonly type: 'agent.discard'; readonly agentId: string }
+  /**
+   * Run the task's `validateCommand` again.
+   *
+   * A verdict can be wrong about the change and right about the machine — a
+   * flaky test, a busy disk, a port already taken. Without this, an agent that
+   * spent its retries on one of those carries "did not pass" for good, and the
+   * only ways forward are to believe a badge that is wrong or to throw the work
+   * away.
+   */
+  | { readonly type: 'agent.validate'; readonly agentId: string }
   | { readonly type: 'publish.request'; readonly agentId: string }
   | { readonly type: 'publish.approve'; readonly agentId: string }
   | {
@@ -127,6 +137,7 @@ export interface CommandResults {
   'agent.park': { readonly ok: true };
   'agent.resume': { readonly ok: true };
   'agent.discard': { readonly ok: true };
+  'agent.validate': { readonly ok: boolean; readonly detail: string };
   'publish.request': { readonly ok: true };
   'publish.approve': { readonly ok: boolean; readonly ref?: string; readonly detail: string };
   'approval.resolve': { readonly ok: true };
@@ -204,6 +215,9 @@ export const COMMAND_POLICY: Readonly<Record<CommandType, CommandPolicy>> = {
   'agent.park': { origins: ['web', 'cli'], humanGate: false },
   'agent.resume': { origins: ['web', 'cli'], humanGate: false },
   'agent.discard': { origins: ['web', 'cli'], humanGate: true },
+  // Not a human gate: it re-runs a command the task already named and changes
+  // nothing but the verdict. It spends time, not permission.
+  'agent.validate': { origins: ['web', 'cli'], humanGate: false },
   'publish.request': { origins: ['web', 'cli', 'orchestrator', 'system'], humanGate: false },
   'publish.approve': { origins: ['web', 'cli'], humanGate: true },
   // Same reasoning as publish: an extension's outbound action is irreversible,

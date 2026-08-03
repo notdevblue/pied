@@ -971,6 +971,44 @@ export class Engine {
   }
 
   /**
+   * Run the check again, on request.
+   *
+   * A verdict can be wrong about the change and right about the machine: a
+   * flaky test, a busy disk, a port already taken. Without a way to ask again,
+   * an agent that spent its retries on one of those carries "did not pass" for
+   * good, and the only ways forward are believing a badge that is wrong or
+   * throwing the work away. Observed on the first real dispatch — three of four
+   * agents were failed by a test in a package none of them had touched.
+   *
+   * The retry budget is reset because a person asked. The two automatic
+   * attempts exist to stop an agent looping on its own build; they are not a
+   * quota on how often the truth may be checked.
+   */
+  async revalidate(agentId: string): Promise<{ ok: boolean; detail: string }> {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent) throw new EngineError('agent.unknown', `no agent ${agentId}`);
+    if (agent.spec.validateCommand === undefined) {
+      throw new EngineError(
+        'agent.noValidateCommand',
+        `${agentId} was dispatched without a validate command, so there is nothing to re-run`,
+        'Dispatch with --validate to give a task a check of its own.',
+      );
+    }
+    const ws = await this.#workspaceFor(agentId);
+    if (!ws) throw new EngineError('workspace.missing', `agent ${agentId} has no workspace`);
+
+    this.#attempts.delete(agentId);
+    const ok = await this.#validate(agentId, ws, agent.spec);
+    if (ok) this.#safeTransition(agentId, 'READY_FOR_REVIEW');
+    return {
+      ok,
+      detail: ok
+        ? `${agent.spec.validateCommand} passed`
+        : `${agent.spec.validateCommand} still does not pass`,
+    };
+  }
+
+  /**
    * Run the task's `validateCommand` and decide whether the work may be
    * reviewed at all.
    *

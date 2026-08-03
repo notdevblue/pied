@@ -150,18 +150,18 @@ Small, real, and each one found by using the thing rather than reading it.
   agent in a project, so "this one may run the test suite unattended, that one
   may not" is not expressible. Fine while the list holds build and test
   commands; a problem the first time someone wants a wider list for one task.
-- **Validations run one at a time, and the suite still is not
-  concurrency-safe.** The core runs a `validateCommand` per agent as each turn
-  ends, so four agents used to mean four concurrent test suites, each already
-  running its files in parallel and spawning real daemons and terminals.
-  Measured: three pass, one fails, a different test each time. `Engine` now
-  serialises them — the fourth agent waits for three suites, which costs
-  wall-clock and buys an answer that is about the change rather than about the
-  machine's load.
-  What that does not fix: this repository's own suite still fails roughly one
-  run in four when four copies overlap, which is what happens if anything else
-  is running tests at the same time. Serialising Pied's own validations removes
-  the common case, not the underlying race.
+- **Validations run one at a time, across every agent.** A `validateCommand`
+  is usually a whole test suite and the core runs one per agent as its turn
+  ends, so four agents meant four concurrent suites: three passed, one failed,
+  a different test each time. `Engine` serialises them now — the fourth agent
+  waits, which costs wall-clock and buys an answer about the change rather than
+  about the machine. Not configurable; see AGENTS.md for why.
+- **`pied validate <agentId>` exists because a verdict can be wrong about the
+  machine.** An agent that spent its two automatic retries on a flaky test used
+  to carry "did not pass" for good, and the only ways on were believing a badge
+  known to be wrong or discarding the work. Asking again resets the retry
+  budget: those attempts stop an agent looping on its own build, they are not a
+  quota on how often the truth may be checked.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps
