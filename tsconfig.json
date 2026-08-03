@@ -11,6 +11,7 @@
     { "path": "packages/plugins/provider-codex" },
     { "path": "packages/plugins/vcs-git" },
     { "path": "packages/plugins/vcs-p4" },
-    { "path": "packages/plugins/ext-gitlab" }
+    { "path": "packages/plugins/ext-gitlab" },
+    { "path": "packages/plugins/ext-url-fetch" }
   ]
 }
