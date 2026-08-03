@@ -11,7 +11,7 @@ person to work through. The files in `plans/` are `pied propose --file` inputs.
 # once per machine — an agent gets a checkout, not a buildable tree
 pied config set workspace.setup "npm ci"
 
-pied propose --file plans/phase3-mcp-codex.json
+pied propose --file plans/phase4-ollama.json
 pied approve-plan <planId>          # the human gate; MCP can never call this
 pied status
 pied reject-plan <planId> "not yet" # if you change your mind
@@ -28,8 +28,7 @@ the edge of what it can honestly do rather than fake its way past it.
 
 | Plan file | Tasks | Notes |
 |---|---|---|
-| `plans/phase3-mcp-codex.json` | `pied mcp` surface, `provider-codex` | Run together. Each is the other's test — codex proves a provider can be added without touching core, MCP proves CommandBus survives a third surface. |
-| `plans/phase4-ollama.json` | `provider-ollama-via-codex`, `provider-ollama` | via-codex is blocked until `provider-codex` lands. |
+| `plans/phase4-ollama.json` | `provider-ollama-via-codex`, `provider-ollama` | Unblocked: `provider-codex` has landed, and via-codex is meant to be options on top of its adapter. |
 | `plans/phase4-extensions.json` | `ext-url-fetch`, `ext-sentry`, `ext-slack-report`, `plugin scaffold`/`validate` | Four separate packages, so they can all run at once. |
 
 **On overlap.** Tasks in the same plan collide on `package.json` and
@@ -39,10 +38,14 @@ not a problem to design around: whichever publishes first puts the others in
 approval. `expectedFiles` in each task names those two files on purpose, so the
 overlap is visible before anything is dispatched rather than at merge time.
 
-**On `--validate`.** Every task carries `npm run typecheck && npm test`. Without
-it an agent reports success it never checked; that flag is what makes a report
-mean something. It reaches the agent's first prompt, so it runs before the agent
-calls itself done.
+**On `--validate`.** Every task carries `npm run typecheck && npm test`. The
+core runs it in the workspace when the turn ends, and nothing reaches
+AWAITING_APPROVAL without it — a failure goes back to the agent twice before
+the work is left for a person to look at. It reaches the agent's first prompt
+too, so it can fix things before finishing, but that half is advice and the
+other half is the check. Phase 3 shipped before it was: an agent watched
+`npm run typecheck && npm test` fail, wrote a completion summary, and published
+a package that did not compile.
 
 ---
 
@@ -51,11 +54,13 @@ calls itself done.
 These are not harder tasks. They need something an agent in a worktree cannot
 have.
 
-**Verification against a live daemon.** Re-attach after a daemon restart
-(`Engine.#recoverAgents`) is implemented and covered only by a fake provider that
-declares `resume: false` — so the test proves the ORPHANED path and nothing
-about the resume path. Confirming it needs a real Claude session, a `kill -9`,
-and a restart. An agent cannot kill the daemon it is running under.
+**Verification against a live daemon.** Mostly done now. Re-attach after a
+restart was confirmed with two real Claude sessions: the daemon was killed
+holding both, restarted, and both came back on their `providerSessionId` with
+their dead requestIds withdrawn. Park and resume were exercised the same way.
+What still cannot be done from inside a worktree is anything that requires
+killing the daemon the agent runs under — so this stays a human's job, it is
+just no longer unverified.
 
 **Anything behind an interactive credential.** `glab mr create` has never
 actually run; `codex login` and `p4 login` are browser or credential flows.

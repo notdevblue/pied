@@ -461,9 +461,16 @@ one and approving it dispatches the agents that do the work.
 
 ## Current scope
 
-Phase 3 is done: the MCP surface is in. Four surfaces: web, CLI, TUI (which
-spans projects), and MCP (stdio, for AI clients like Claude Desktop). One
-provider (`claude`), two VCS plugins (`git`, `p4`), one extension (`ext-gitlab`).
+Phase 3 is done: the MCP surface and `provider-codex` are both in. Four
+surfaces: web, CLI, TUI (which spans projects), and MCP (stdio, for AI clients
+like Claude Desktop). Two providers (`claude`, `codex`), two VCS plugins
+(`git`, `p4`), one extension (`ext-gitlab`).
+
+`codex` is usable and weaker, and the difference matters before you dispatch to
+it: `codex exec` has no pre-execution approval hook, so it carries
+`guard: 'none'` and nothing stops a worker on it from running `git push`
+itself. `probe()` says so as a warning. Prefer `claude` for work you have not
+read.
 
 The MCP surface (`packages/mcp`, launched by `pied mcp`) exposes Pied over the
 Model Context Protocol on stdio. It marshals Commands and calls CommandBus.execute
@@ -501,16 +508,32 @@ So the two halves are deliberate and not symmetrical:
 - Edits do not prompt. They cannot leave the worktree, and a one-file task
   needed four approvals before this changed — which trains the user to click
   through, and a user who clicks through is not a gate.
-- Bash still reaches `canUseTool` every time. It is the one tool that can leave
-  the worktree, so the human answering that prompt **is** the boundary; there is
-  no filesystem confinement behind it. Do not "optimise" this by auto-allowing
-  Bash that the guard did not deny — that reasoning looks like the acceptEdits
-  argument and is not, and the same run had an operator batch-approving prompts
-  without reading them, which is the failure it exists to prevent.
+- Bash reaches `canUseTool` every time unless a rule the operator wrote says
+  otherwise. It is the one tool that can leave the worktree, and there is no
+  filesystem confinement behind it, so whoever answers that prompt **is** the
+  boundary.
+
+This used to read "do not optimise this by auto-allowing Bash the guard did not
+deny", and `agent.autoAllow` is that optimisation, so the rule has to say what
+actually holds now. What changed is *who* decides, not *how much* is eligible:
+
+- The operator may pre-commit their own decisions, in a list they can read back
+  (`autoAllow`), narrowed by one nothing may override (`alwaysAsk`).
+- A model may answer what those rules leave `undecided`, opt-in and off by
+  default.
+- The eligible set itself is unchanged and is not negotiable. A chained,
+  quoted, substituted or redirected command, anything the layer-2 guard denies,
+  and anything in `alwaysAsk` all reach a person — screener or no screener.
+  Widening *that* is the thing this paragraph still forbids, because it is what
+  makes the rules checkable by reading a regex instead of trusting a judgement.
+
+The failure it was written against has not gone anywhere: the same dogfood run
+had an operator batch-approving prompts without reading them. A list written
+once and reviewed is the opposite of that; a loop that clicks yes is not.
 
 The PreToolUse guard runs under every permission mode regardless.
 
-Not built yet: `provider-codex`, both `provider-ollama` variants, the
-Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/`validate`. The
-contracts they need already exist in `plugin-api` and `COMMAND_POLICY`; do not
-invent parallel ones. `plans/` holds them as `pied propose --file` inputs.
+Not built yet: both `provider-ollama` variants, the Sentry/URL-fetch/Slack
+extensions, and `plugin scaffold`/`validate`. The contracts they need already
+exist in `plugin-api` and `COMMAND_POLICY`; do not invent parallel ones.
+`plans/` holds them as `pied propose --file` inputs.
