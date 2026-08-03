@@ -8,6 +8,7 @@
     { "path": "packages/tui" },
     { "path": "packages/mcp" },
     { "path": "packages/plugins/provider-claude" },
+    { "path": "packages/plugins/provider-codex" },
     { "path": "packages/plugins/vcs-git" },
     { "path": "packages/plugins/vcs-p4" },
     { "path": "packages/plugins/ext-gitlab" }

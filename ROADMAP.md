@@ -99,6 +99,19 @@ Small, real, and each one found by using the thing rather than reading it.
   one tool that can reach outside, and the human answering its permission
   prompt is the whole boundary. Sandboxing it was considered and declined — the
   cost lands on every legitimate command an agent runs.
+- **Nothing stops a `provider-codex` worker from pushing.** `codex exec` has
+  no pre-execution approval hook, so layers 1 and 2 are both absent and layer 3
+  — only the core calls `WorkspaceProvider.publish()` — does not reach the
+  agent's own shell. `probe()` warns and the adapter reports each publish verb
+  it watched go by, which is visibility, not a gate. Closing it needs either a
+  sandbox that provably blocks egress or a codex release with a hook.
+- **Whether `codex exec --sandbox workspace-write` blocks network egress is
+  still unmeasured.** `codex sandbox` has a separate
+  `--sandbox-state-disable-network` flag, which suggests it does not, but the
+  subcommand needs a `[permissions]` profile in the user's `~/.codex/config.toml`
+  to run at all, and writing to a user's codex config to answer a question is
+  not a thing to do quietly. Until it is measured the capability stays `none`,
+  which is the rule: never claim `sandbox` you have not verified.
 - **A screened command costs 7–12 seconds.** Measured on a live run with
   `claude-haiku-4-5`: two screened commands took 11.7s and 7.2s, against 7ms
   for one the allow list matched. Almost all of it is session startup — the

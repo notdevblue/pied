@@ -1,0 +1,7 @@
+{
+  "id": "codex",
+  "kind": "provider",
+  "apiVersion": 1,
+  "displayName": "Codex CLI",
+  "entry": "./dist/index.js"
+}

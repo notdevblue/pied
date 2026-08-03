@@ -89,6 +89,21 @@ packages/
 
 ## Things that look wrong and are not
 
+- **`provider-codex` says `guard: 'none'` and means it — nothing stops a
+  worker on it from pushing.** `codex exec` has no pre-execution approval hook,
+  only `--sandbox`, which is a filesystem policy; whether it blocks network
+  egress is unmeasured. The adapter used to emit `guardDenied` from the
+  notification that a command had *started*, which every surface renders as
+  `blocked: <command>` — so a push that succeeded was reported as blocked. It
+  now says what actually happened, and `probe()` warns before a dispatch rather
+  than after. Prefer `guard: 'native'` for work you have not read.
+- **Everything codex is spawned through `run.ts`, never as `'codex'`.** On
+  Windows the thing on PATH is a `.cmd` shim and Node will not run one — the
+  same wall `install.ts` hit with npm. Every call site failed differently and
+  none of them said so: `probe()` reported a working CLI as "not on PATH", the
+  auth check reported unknown, the protocol drift test skipped itself green,
+  and the provider could not start at all. Arguments go through as an array,
+  because a worker's task is one of them.
 - **The core runs `validateCommand`; the agent's report is not the check.**
   It used to be a sentence in the worker's prompt and nothing more, so
   `--validate` read like a gate and behaved like a suggestion — a worker ran
