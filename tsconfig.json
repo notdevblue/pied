@@ -6,6 +6,7 @@
     { "path": "packages/core" },
     { "path": "packages/cli" },
     { "path": "packages/tui" },
+    { "path": "packages/mcp" },
     { "path": "packages/plugins/provider-claude" },
     { "path": "packages/plugins/vcs-git" },
     { "path": "packages/plugins/vcs-p4" },

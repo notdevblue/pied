@@ -325,6 +325,7 @@ Rules:
 ./pied project list [--json]           every project this machine knows, and its port
 ./pied project forget [dir]            drop one; its event log stays where it is
 ./pied daemon [--port N]               foreground; other commands auto-start it
+./pied mcp                             MCP server on stdio (for AI clients)
 ./pied tui                             the dashboard in this terminal
 ./pied open                            browser
 ./pied status [--json]
@@ -372,15 +373,29 @@ one and approving it dispatches the agents that do the work.
 
 ## Current scope
 
-Phase 2 is done: the orchestrator, the conflict/rebase path and the Perforce
-workspace pool are all in. One provider (`claude`), two VCS plugins (`git`,
-`p4`), one extension (`ext-gitlab`), no MCP surface yet. Three surfaces: web,
-CLI, and the TUI, which spans projects.
+Phase 3 is done: the MCP surface is in. Four surfaces: web, CLI, TUI (which
+spans projects), and MCP (stdio, for AI clients like Claude Desktop). One
+provider (`claude`), two VCS plugins (`git`, `p4`), one extension (`ext-gitlab`).
+
+The MCP surface (`packages/mcp`, launched by `pied mcp`) exposes Pied over the
+Model Context Protocol on stdio. It marshals Commands and calls CommandBus.execute
+with origin 'mcp' — no behaviour lives in the surface itself, exactly like the CLI.
+The hard invariants:
+
+- No tool exists for `plan.approve`, `publish.approve`, `approval.resolve`, or
+  any permission decision. `COMMAND_POLICY` refuses them, but the point is the
+  tool is not even registered — an external AI never sees an approval affordance.
+- The MCP tool set is a strict subset of what the CLI can do.
+- `agent.dispatch` from MCP is gated by config `mcp.allowDirectDispatch` (default
+  off). MCP proposes plans; humans approve them.
 
 Verified by execution, not just compilation:
 
 - `engine.integration.test.ts` and `orchestrator.test.ts` cover the engine,
   the orchestrator, and the rebase path with a scripted fake provider.
+- `mcp-surface.test.ts` asserts both invariants: no approval-shaped tool is
+  registered, and no agent can reach PROVISIONING through MCP without a
+  `plan.approve` event from web or cli in the log.
 - The `claude` adapter has been run against real Claude Code sessions: a
   question round trip, a blocked `git push`, an approved publish that reached
   the remote, and a real orchestrator run that read the project, split two bugs
@@ -392,8 +407,7 @@ edit only trains the user to click through — a one-file task needed four
 approvals before this changed. Bash still reaches `canUseTool`, and the
 PreToolUse guard runs under every permission mode.
 
-Not built yet: the MCP server, `provider-codex`, both `provider-ollama`
-variants, the Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/
-`validate`. The contracts they need already exist in `plugin-api` and
-`COMMAND_POLICY`; do not invent parallel ones. `plans/` holds them as
-`pied propose --file` inputs.
+Not built yet: `provider-codex`, both `provider-ollama` variants, the
+Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/`validate`. The
+contracts they need already exist in `plugin-api` and `COMMAND_POLICY`; do not
+invent parallel ones. `plans/` holds them as `pied propose --file` inputs.

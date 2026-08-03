@@ -48,6 +48,7 @@ setup
 
 running
   pied daemon [--port N]          run the daemon in the foreground
+  pied mcp                        run the MCP server on stdio (for AI clients)
   pied tui                        the dashboard, in this terminal
   pied open                       start the daemon if needed and open the browser
   pied events [--since N] [--json]  dump the event log and exit
@@ -83,6 +84,7 @@ const DAEMON_FREE = new Set([
   'project',
   'install',
   'uninstall',
+  'mcp',
 ]);
 
 function webDir(): string | undefined {
@@ -105,6 +107,25 @@ function tuiEntry(): string | undefined {
     '..',
     '..',
     'tui',
+    'dist',
+    'index.js',
+  );
+  return existsSync(entry) ? entry : undefined;
+}
+
+/**
+ * The MCP server is reached by path for the same reason as the TUI.
+ *
+ * It depends on @pied/core but not on the CLI, so there's no cycle risk — it is
+ * kept out of the module graph to avoid pulling in @modelcontextprotocol/sdk for
+ * every CLI command.
+ */
+function mcpEntry(): string | undefined {
+  const entry = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '..',
+    '..',
+    'mcp',
     'dist',
     'index.js',
   );
@@ -336,6 +357,37 @@ async function main(argv: string[]): Promise<number> {
     process.on('SIGINT', () => void shutdown());
     process.on('SIGTERM', () => void shutdown());
     await new Promise<never>(() => {}); // run until signalled
+  }
+
+  if (cmd === 'mcp') {
+    // MCP server over stdio. Creates its own runtime — it does not talk to the
+    // daemon, it is the daemon for its MCP client. This mirrors how the CLI's
+    // daemon command works.
+    if (asJson) {
+      throw new CliError(
+        {
+          code: 'usage',
+          message: '`pied mcp` speaks MCP over stdio; --json makes no sense here',
+          hint: 'Use `pied status --json` for machine-readable status.',
+        },
+        2,
+      );
+    }
+    const entry = mcpEntry();
+    if (entry === undefined) {
+      throw new CliError({
+        code: 'mcp.notBuilt',
+        message: 'the MCP server is not built',
+        hint: 'Run `npm run build` at the repo root.',
+      });
+    }
+    const runtime = await createRuntime({ projectDir });
+    const mod = (await import(pathToFileURL(entry).href)) as {
+      runMcpServer: (o: { bus: typeof runtime.bus; config: typeof runtime.config }) => Promise<void>;
+    };
+    await mod.runMcpServer({ bus: runtime.bus, config: runtime.config });
+    await runtime.dispose();
+    return 0;
   }
 
   if (cmd === 'tui') {
