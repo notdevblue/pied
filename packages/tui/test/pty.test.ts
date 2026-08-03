@@ -181,8 +181,38 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       await wait(200);
     };
 
+    const text = (): string => screen().join('\n');
+
+    /**
+     * Wait for the screen to say something, rather than looking once.
+     *
+     * Every `press` and `type` above settles on a fixed delay, which is a bet
+     * that the render lands within it. Alone it always did; sharing a machine
+     * with thirty other test files it lost about one run in three, and the
+     * failure read as a missing feature rather than as a slow one.
+     *
+     * That stopped being a test-suite annoyance the day the core began running
+     * `validateCommand` itself: a flaky assertion here now fails an agent's
+     * validation, hands it a failure it cannot fix, and burns both of its
+     * retries. The bound is generous because being slow costs a second and
+     * being wrong costs an agent two turns.
+     */
+    const until = async (ready: () => boolean, timeoutMs = 8000): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        if (ready()) return true;
+        if (Date.now() >= deadline) return false;
+        await wait(50);
+      }
+    };
+
+    const see = async (want: string, timeoutMs = 8000): Promise<void> => {
+      if (await until(() => text().includes(want), timeoutMs)) return;
+      expect(text(), `waited ${timeoutMs}ms for the screen to show it`).toContain(want);
+    };
+
     await wait(2500);
-    return { child, term, screen, press, type, text: () => screen().join('\n') };
+    return { child, term, screen, press, type, text, see, until };
   }
 
   const CTRL_C = String.fromCharCode(3);
@@ -202,9 +232,9 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
   it('opens on the project list and says what the keys are', async () => {
     const t = await open();
     try {
-      expect(t.text()).toContain('↑↓ choose · ⏎ open · a add · x remove · ctrl+c quit');
+      await t.see('↑↓ choose · ⏎ open · a add · x remove · ctrl+c quit');
       // The project it was launched in is registered and listed by name.
-      expect(t.text()).toContain(project.slice(-12));
+      await t.see(project.slice(-12));
     } finally {
       t.child.kill();
     }
@@ -221,7 +251,7 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
     const t = await open();
     try {
       await t.press('a');
-      expect(t.text()).toContain('add a project');
+      await t.see('add a project');
 
       // The prompt starts empty, so an absolute path is simply typed.
       await t.press('/');
@@ -229,11 +259,13 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       await t.press(ENTER);
       // Landed there rather than added blind, so what gets registered is
       // something the user has looked at.
-      expect(t.text()).toContain(sibling);
+      await t.see(sibling);
 
       await t.press(ENTER);
+      // Settle first, then read one frame: the assertions below are about a
+      // single screen agreeing with itself, not about waiting for it.
+      await t.see('⏎ open');
       const after = t.text();
-      expect(after).toContain('⏎ open');
       // The list column truncates a long name, so the registry is the honest
       // check that it was added — and that no daemon was started for it.
       expect(after).toContain('off');
@@ -247,8 +279,8 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
     const t = await open();
     try {
       await t.press(ENTER);
+      await t.see('Nothing has happened in this project yet');
       const text = t.text();
-      expect(text).toContain('Nothing has happened in this project yet');
       expect(text).toContain('what needs doing?');
       expect(text).toContain('⏎ send');
     } finally {
@@ -261,14 +293,14 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
     try {
       await t.press(ENTER);
       await t.type('the a/b test');
-      expect(t.text()).toContain('the a/b test');
+      await t.see('the a/b test');
       // A slash mid-sentence is a slash, not a command.
       expect(t.text()).not.toContain('/projects   switch');
 
       await t.press(ESC);
       await t.type('/');
-      expect(t.text()).toContain('/agents');
-      expect(t.text()).toContain('/theme');
+      await t.see('/agents');
+      await t.see('/theme');
     } finally {
       t.child.kill();
     }
@@ -287,8 +319,8 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       await t.press(ENTER);
       await t.type('/new');
       await t.press(ENTER);
-      expect(t.text()).toContain('new plan');
-      expect(t.text()).toContain('↑↓ field');
+      await t.see('new plan');
+      await t.see('↑↓ field');
 
       await t.type('fix the redirect');
       await t.press(UP);
@@ -297,14 +329,12 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       // `claude` twice — hence the wait before expecting anything on it.
       await wait(2500);
       await t.press(RIGHT);
-      const onModel = t.text();
-      expect(onModel).toContain('▸ model');
-      expect(onModel).not.toContain('provider default');
+      await t.see('▸ model');
+      expect(t.text()).not.toContain('provider default');
       // The request survived the trip to the other field and back.
       await t.press(DOWN);
-      const onRequest = t.text();
-      expect(onRequest).toContain('▸ request');
-      expect(onRequest).toContain('fix the redirect');
+      await t.see('▸ request');
+      await t.see('fix the redirect');
     } finally {
       t.child.kill();
     }
@@ -316,9 +346,9 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       await t.press(ENTER);
       await t.type('/agents');
       await t.press(ENTER);
-      expect(t.text()).toContain('↑↓ choose · ⏎ open transcript · esc back');
+      await t.see('↑↓ choose · ⏎ open transcript · esc back');
       await t.press(ESC);
-      expect(t.text()).toContain('⏎ send');
+      await t.see('⏎ send');
     } finally {
       t.child.kill();
     }
@@ -342,7 +372,15 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
 
       t.term.resize(60, 18);
       t.child.resize(60, 18);
-      await wait(600);
+      // Waited for rather than slept on. A fixed delay here is what made this
+      // test lose about one run in three under load, and since the core began
+      // running `validateCommand` itself that lands on a dispatched agent as a
+      // build failure it did not cause and cannot fix.
+      //
+      // The condition is the reflow, not a string: `⏎ send` was already on the
+      // 100-column screen, so polling for it returned instantly and read a
+      // frame still holding 68-character lines.
+      await t.until(() => t.screen().every((l) => l.length <= 60));
       lines = t.screen();
       expect(lines).toHaveLength(18);
       for (const l of lines) expect(l.length).toBeLessThanOrEqual(60);
