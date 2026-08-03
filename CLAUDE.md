@@ -89,6 +89,14 @@ packages/
 
 ## Things that look wrong and are not
 
+- **`agent.alwaysAsk` beats `agent.autoAllow`, and nothing may reverse that.**
+  Narrowing wins over widening, which is the only reason `autoAllow: ["*"]` is
+  a sensible thing to write: let the ordinary work through, name the shapes
+  worth stopping for. The order lives in one function returning one verdict
+  (`applyRules`) rather than in helpers a caller could run out of sequence —
+  an earlier shape hid the publish-guard check *inside* the allow-list match,
+  so any second caller that skipped the allow list would have skipped the guard
+  with it.
 - **`agent.autoAllow` satisfies a `humanGate: true` command from config, and
   invariant 2 still holds.** That invariant is about granting an *origin* a gate
   it does not have — no flag lets MCP approve a publish, and none exists. This

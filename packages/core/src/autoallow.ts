@@ -2,46 +2,59 @@ import type { GuardPolicy } from '@pied/plugin-api';
 import { evaluateCommand } from './publish/guard.js';
 
 /**
- * Standing permission for commands the operator already trusts.
+ * Which permission requests a person still has to see.
  *
- * Every Bash invocation reaches the human gate, which is correct — Bash is the
- * one tool that can leave the worktree — and also means an unattended run stops
- * dead at `npm run typecheck`. A dogfood run spent most of its wall clock parked
- * on commands nobody would have thought twice about.
+ * Every Bash invocation reaching the human gate is correct — Bash is the one
+ * tool that can leave the worktree — and also means an unattended run stops
+ * dead at `npm run typecheck`. A dogfood run spent most of its wall clock
+ * parked on commands nobody would have thought twice about.
  *
- * This is the operator pre-committing their own decision, not a new origin
- * getting a gate it did not have. Invariant 2 is about the latter: no config
- * flag lets MCP approve a publish. Nothing here touches `publish.approve` or
- * `approval.resolve`, both of which are `humanGate: true` and unreachable from
- * this path. What is pre-committed is still recorded — the request is logged,
- * and the response is logged with `origin: 'system'` and the pattern that
- * fired, so "what did it let through" stays answerable after the fact.
+ * What is configured here is the operator pre-committing their own decision,
+ * not a new origin getting a gate it did not have. Invariant 2 is about the
+ * latter: no config flag lets MCP approve a publish. Nothing on this path
+ * touches `publish.approve` or `approval.resolve`, both `humanGate: true` and
+ * unreachable from here. What is pre-committed is still recorded — the request
+ * is logged, and the response is logged with `origin: 'system'` and whatever
+ * decided it.
  *
- * Four rules stand between a pattern and a command, and the order matters:
+ * The order below is the design, not an implementation detail, which is why it
+ * is one function returning one verdict rather than a set of helpers a caller
+ * can run in the wrong sequence. An earlier shape hid the guard check *inside*
+ * the allow-list match, so a second caller that skipped the allow list would
+ * have skipped the guard with it.
  *
- *  1. Only `Bash`. A question (`agent.ask`) is never auto-answered — inventing
- *     the user's words is worse than running a command they trust, and there is
- *     no pattern language in which "make up an answer" is safe.
+ *  1. Only `Bash`. A question is never answered automatically — inventing the
+ *     user's words is worse than running a command they trust, and there is no
+ *     rule language in which "make up an answer" is safe.
  *  2. The command must be *simple*: every character from a small allow-list, so
- *     no quoting, chaining, substitution, or redirection. This is the rule that
- *     carries the feature. Without it `npm run *` matches
- *     `npm run test && git push`, and a redirect would slip past
+ *     no quoting, chaining, substitution, or redirection. This is the rule the
+ *     whole feature rests on. Without it `npm run *` matches
+ *     `npm run test && git push`, and a redirect slips past
  *     `denyWritesOutsideWorkspace` entirely — that check guards path arguments,
- *     not `> /etc/hosts`. An allow-list rather than a deny-list because a
- *     deny-list fails by omission, and here an omission is a silent yes.
- *  3. The layer-2 guard still decides first. A pattern cannot out-vote it — a
- *     config that could unblock `git push` would be a config that turns off
- *     invariant 1.
- *  4. Only then, the pattern itself.
+ *     not `> /etc/hosts`. An allow-list of characters rather than a deny-list,
+ *     because a deny-list fails by omission and here an omission is a silent yes.
+ *  3. The layer-2 guard. A pattern cannot out-vote it: a config that could
+ *     unblock `git push` would be a config that turns off invariant 1.
+ *  4. `alwaysAsk`. Narrowing beats widening, always — this is the rule the
+ *     operator's whole mental model rests on, so nothing downstream may
+ *     override it, including a screener.
+ *  5. `autoAllow`.
+ *  6. Anything left is `undecided`: eligible, but nothing said yes. The caller
+ *     may screen it or send it to a person; both are safe answers.
  */
 
-export interface AutoAllowVerdict {
-  readonly allowed: boolean;
-  /** The pattern that fired. Written to the log so the decision is auditable. */
-  readonly pattern?: string;
+export interface PermissionRules {
+  /** Commands the operator pre-approved. Globs, anchored, whole-command. */
+  readonly autoAllow: readonly string[];
+  /** Commands that must reach a person even when `autoAllow` matches. */
+  readonly alwaysAsk: readonly string[];
 }
 
-const NO: AutoAllowVerdict = { allowed: false };
+export type RuleVerdict =
+  | { readonly kind: 'allow'; readonly pattern: string }
+  | { readonly kind: 'ask'; readonly why: string }
+  /** Simple, guard-clean, and matched by nothing. Safe to screen or to ask. */
+  | { readonly kind: 'undecided'; readonly command: string };
 
 /**
  * What a command may contain to be eligible at all.
@@ -53,24 +66,35 @@ const NO: AutoAllowVerdict = { allowed: false };
  */
 const SIMPLE_COMMAND = /^[A-Za-z0-9 _\-./:=@,+]+$/;
 
-export function evaluateAutoAllow(
+export function applyRules(
   tool: string,
   input: unknown,
-  patterns: readonly string[],
+  rules: PermissionRules,
   policy: GuardPolicy,
-): AutoAllowVerdict {
-  if (patterns.length === 0) return NO;
-  if (tool !== 'Bash') return NO;
+): RuleVerdict {
+  if (tool !== 'Bash') return { kind: 'ask', why: `${tool} is never decided automatically` };
 
   const command = commandOf(input);
-  if (command === undefined) return NO;
-  if (!SIMPLE_COMMAND.test(command)) return NO;
-  if (evaluateCommand(command, policy).denied) return NO;
-
-  for (const pattern of patterns) {
-    if (toRegExp(pattern).test(command)) return { allowed: true, pattern };
+  if (command === undefined) return { kind: 'ask', why: 'no command to read' };
+  if (!SIMPLE_COMMAND.test(command)) {
+    return { kind: 'ask', why: 'chained, quoted or redirected commands always ask' };
   }
-  return NO;
+  if (evaluateCommand(command, policy).denied) {
+    return { kind: 'ask', why: 'the publish guard denied it' };
+  }
+
+  const asked = firstMatch(command, rules.alwaysAsk);
+  if (asked !== undefined) return { kind: 'ask', why: `alwaysAsk "${asked}"` };
+
+  const allowed = firstMatch(command, rules.autoAllow);
+  if (allowed !== undefined) return { kind: 'allow', pattern: allowed };
+
+  return { kind: 'undecided', command };
+}
+
+function firstMatch(command: string, patterns: readonly string[]): string | undefined {
+  for (const pattern of patterns) if (toRegExp(pattern).test(command)) return pattern;
+  return undefined;
 }
 
 function commandOf(input: unknown): string | undefined {

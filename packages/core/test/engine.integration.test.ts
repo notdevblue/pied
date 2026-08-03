@@ -441,6 +441,45 @@ describe('engine end to end', () => {
   });
 
   /**
+   * `alwaysAsk` is what makes a wide allow list a sensible thing to write.
+   *
+   * The operator's model is "let the ordinary work through, stop for these" —
+   * so an exception that a broader pattern could out-vote would be worse than
+   * no exception at all. Pinned end to end rather than only in `autoallow.ts`
+   * because the ordering has to survive the engine reading config, not just the
+   * pure function.
+   */
+  it('stops for an alwaysAsk command even with the allow list wide open', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: ['*'], alwaysAsk: ['rm *'] } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-ask' },
+      { kind: 'approve', command: 'npm run build' },
+      { kind: 'approve', command: 'rm -rf build' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the excepted command to reach a person',
+    );
+    // Reaching the second command at all proves `*` let the first one through.
+    expect(agentOf(blocked, agentId).pending[0]!.text).toContain('rm -rf build');
+
+    const auto = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'agent.responded')
+      .map((e) => e.event as { autoAllowPattern?: string });
+    expect(auto).toHaveLength(1);
+    expect(auto[0]!.autoAllowPattern).toBe('*');
+  });
+
+  /**
    * An auto-approval has to end where a human answer ends: RUNNING.
    *
    * `BLOCKED_ON_USER` was kept honest by two halves — the engine sets it when a

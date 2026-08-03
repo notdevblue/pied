@@ -61,6 +61,15 @@ export interface PiedConfig {
      * `npm run *` cannot be stretched into `npm run test && git push`.
      */
     readonly autoAllow: readonly string[];
+    /**
+     * Commands that must reach a person even when `autoAllow` matches.
+     *
+     * Narrowing beats widening, so this is what makes `autoAllow: ["*"]` a
+     * sensible thing to write: let the ordinary work through, and name the
+     * handful of shapes worth stopping for. Nothing can override it — not a
+     * broader pattern, not the screener.
+     */
+    readonly alwaysAsk: readonly string[];
   };
   readonly workspace: {
     /**
@@ -91,7 +100,7 @@ export const DEFAULT_CONFIG: PiedConfig = {
   logLevel: 'info',
   mcp: { allowDirectDispatch: false },
   autoPublish: { enabled: false },
-  agent: { autoAllow: [] },
+  agent: { autoAllow: [], alwaysAsk: [] },
   workspace: { setupTimeoutMs: DEFAULT_SETUP_TIMEOUT_MS },
   plugins: {},
 };
@@ -239,7 +248,10 @@ function merge(
     // readable as the complete answer for this project — inheriting entries from
     // a machine-wide file the project never mentions is how a narrowing edit
     // silently fails to narrow.
-    agent: { autoAllow: strList(agentRaw['autoAllow'], base.agent.autoAllow, 'agent.autoAllow') },
+    agent: {
+      autoAllow: strList(agentRaw['autoAllow'], base.agent.autoAllow, 'agent.autoAllow'),
+      alwaysAsk: strList(agentRaw['alwaysAsk'], base.agent.alwaysAsk, 'agent.alwaysAsk'),
+    },
     workspace: {
       ...(workspaceSetup === undefined ? {} : { setup: workspaceSetup }),
       setupTimeoutMs: num(

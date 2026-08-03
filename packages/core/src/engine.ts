@@ -31,7 +31,7 @@ import {
   type AgentRecord,
   type WorldState,
 } from './projection.js';
-import { evaluateAutoAllow, type AutoAllowVerdict } from './autoallow.js';
+import { applyRules, type RuleVerdict } from './autoallow.js';
 import { buildGuardPolicy, buildReadOnlyGuardPolicy } from './publish/guard.js';
 import { findStaleAgents } from './publish/overlap.js';
 import { runDoctor } from './doctor/index.js';
@@ -679,9 +679,11 @@ export class Engine {
               tool: ev.tool,
               input: ev.input,
             });
-            const auto = this.#autoAllow(agentId, ev.tool, ev.input);
-            if (auto.allowed) {
-              await this.#autoRespond(agentId, ev.requestId, session, auto.pattern!);
+            const verdict = this.#decide(agentId, ev.tool, ev.input);
+            if (verdict.kind === 'allow') {
+              await this.#autoRespond(agentId, ev.requestId, session, {
+                autoAllowPattern: verdict.pattern,
+              });
               break;
             }
             this.#safeTransition(agentId, 'BLOCKED_ON_USER');
@@ -712,24 +714,31 @@ export class Engine {
   }
 
   /**
-   * Whether the operator already decided this one.
+   * Whether anything but a person can answer this one.
    *
-   * The guard policy comes from the agent's own workspace, so a pattern is
-   * checked against the same deny list the worker session runs under. An agent
-   * with no workspace — the orchestrator — is never eligible: it is read-only
-   * and has no Bash to approve in the first place.
+   * The guard policy comes from the agent's own workspace, so a rule is checked
+   * against the same deny list the worker session runs under. An agent with no
+   * workspace — the orchestrator — is never eligible: it is read-only and has
+   * no Bash to approve in the first place.
    */
-  #autoAllow(agentId: string, tool: string, input: unknown): AutoAllowVerdict {
+  #decide(agentId: string, tool: string, input: unknown): RuleVerdict {
     const root = this.#world.agents.get(agentId)?.workspaceRoot;
-    if (root === undefined) return { allowed: false };
-    return evaluateAutoAllow(tool, input, this.#opts.config.agent.autoAllow, buildGuardPolicy(root));
+    if (root === undefined) return { kind: 'ask', why: 'this agent has no workspace' };
+    return applyRules(tool, input, this.#opts.config.agent, buildGuardPolicy(root));
   }
 
+  /**
+   * The one place a request is answered by anything other than a person.
+   *
+   * Single on purpose: `respondTool` and this have to end the same way, and the
+   * ending is easy to get wrong — see the `RUNNING` transition below. A second
+   * copy for a second kind of automatic decision would inherit the omission.
+   */
   async #autoRespond(
     agentId: string,
     requestId: string,
     session: AgentSession,
-    pattern: string,
+    decidedBy: { autoAllowPattern?: string },
   ): Promise<void> {
     try {
       // Safe to await inside the pump: `respond` resolves the provider's stored
@@ -755,7 +764,7 @@ export class Engine {
       // should say which rule they wrote did.
       origin: 'system',
       response: { type: 'approve' },
-      autoAllowPattern: pattern,
+      ...decidedBy,
     });
     // Same ending as `respondTool`, and for the same reason: a request has been
     // answered, so the agent is working again. Usually a no-op, since the state

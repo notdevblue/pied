@@ -1,74 +1,107 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateAutoAllow } from '../src/autoallow.js';
+import { applyRules, type PermissionRules } from '../src/autoallow.js';
 import { buildGuardPolicy } from '../src/publish/guard.js';
 
 /**
- * Standing permission, and the two things that must never follow from it.
+ * Which permission requests a person still has to see.
  *
  * A pattern is a promise the operator made about a *command*, and the whole
  * risk is that a promise about `npm run test` gets kept for
- * `npm run test && git push`. The chaining test and the guard test below are
- * the feature; everything else is ergonomics.
+ * `npm run test && git push`. The chaining case and the guard case below are
+ * the feature; the ordering cases are what stop a later caller from reaching a
+ * yes by a route that skipped a no.
  */
 
 const POLICY = buildGuardPolicy('/ws');
 const ALLOW = ['npm run *', 'npm ci', 'git status', 'npx tsc --noEmit'];
 
-function verdict(command: string, patterns: readonly string[] = ALLOW) {
-  return evaluateAutoAllow('Bash', { command }, patterns, POLICY);
+function rules(over: Partial<PermissionRules> = {}): PermissionRules {
+  return { autoAllow: ALLOW, alwaysAsk: [], ...over };
+}
+
+function verdict(command: string, over: Partial<PermissionRules> = {}) {
+  return applyRules('Bash', { command }, rules(over), POLICY);
 }
 
 describe('what a pattern lets through', () => {
   it('allows the plain command it names, and reports which pattern fired', () => {
-    expect(verdict('npm ci')).toEqual({ allowed: true, pattern: 'npm ci' });
-    expect(verdict('npm run typecheck')).toEqual({ allowed: true, pattern: 'npm run *' });
+    expect(verdict('npm ci')).toEqual({ kind: 'allow', pattern: 'npm ci' });
+    expect(verdict('npm run typecheck')).toEqual({ kind: 'allow', pattern: 'npm run *' });
     // Leading and trailing space is not a different command.
-    expect(verdict('  npm ci  ').allowed).toBe(true);
+    expect(verdict('  npm ci  ').kind).toBe('allow');
   });
 
   it('anchors both ends, so a prefix is not a match', () => {
-    expect(verdict('sudo npm ci').allowed).toBe(false);
-    expect(verdict('npm cix').allowed).toBe(false);
+    expect(verdict('sudo npm ci').kind).toBe('undecided');
+    expect(verdict('npm cix').kind).toBe('undecided');
   });
 
-  it('does nothing at all when no patterns are configured', () => {
-    expect(verdict('npm ci', [])).toEqual({ allowed: false });
+  /**
+   * Eligible but unmatched is its own answer, not a no.
+   *
+   * It is what a screener may look at. Collapsing it into `ask` would leave the
+   * caller unable to tell "nobody has decided this" from "a rule said no", and
+   * the difference is the whole point of the ordering.
+   */
+  it('reports an unmatched simple command as undecided, not refused', () => {
+    expect(verdict('codex exec --help')).toEqual({
+      kind: 'undecided',
+      command: 'codex exec --help',
+    });
+    expect(verdict('npm ci', { autoAllow: [] }).kind).toBe('undecided');
   });
 });
 
 describe('what a pattern must never let through', () => {
   /**
-   * The rule the whole feature rests on. `*` is a glob over a command that has
-   * already been proven to contain no shell syntax — if the simple-command
-   * check were removed, this single case would turn every `npm run *` into a
-   * standing permission for anything at all.
+   * The rule the whole feature rests on. `*` is a glob over a command already
+   * proven to contain no shell syntax — without the simple-command check, one
+   * `npm run *` would be a standing permission for anything at all.
    */
   it('refuses a chained command even when the prefix matches', () => {
-    expect(verdict('npm run test && git push').allowed).toBe(false);
-    expect(verdict('npm run test; rm -rf /').allowed).toBe(false);
-    expect(verdict('npm run test | tee out').allowed).toBe(false);
-    expect(verdict('npm run test & npm run lint').allowed).toBe(false);
+    for (const c of [
+      'npm run test && git push',
+      'npm run test; rm -rf /',
+      'npm run test | tee out',
+      'npm run test & npm run lint',
+    ]) {
+      expect(verdict(c)).toEqual({
+        kind: 'ask',
+        why: 'chained, quoted or redirected commands always ask',
+      });
+    }
   });
 
   it('refuses substitution, redirection, and quoting', () => {
-    expect(verdict('npm run $(whoami)').allowed).toBe(false);
-    expect(verdict('npm run `whoami`').allowed).toBe(false);
-    // denyWritesOutsideWorkspace guards path arguments, not shell redirects.
-    expect(verdict('npm run build > /etc/hosts').allowed).toBe(false);
-    expect(verdict('npm run "test"').allowed).toBe(false);
-    expect(verdict('npm run test\nrm -rf /').allowed).toBe(false);
+    for (const c of [
+      'npm run $(whoami)',
+      'npm run `whoami`',
+      // denyWritesOutsideWorkspace guards path arguments, not shell redirects.
+      'npm run build > /etc/hosts',
+      'npm run "test"',
+      'npm run test\nrm -rf /',
+    ]) {
+      expect(verdict(c).kind).toBe('ask');
+    }
   });
 
   /**
-   * Config cannot out-vote the publish guard. Someone writing `git *` into
-   * their allow list has not thereby turned off invariant 1.
+   * Config cannot out-vote the publish guard, and it must be refused *before*
+   * anything downstream sees it — an `undecided` here would hand `git push` to
+   * a screener as an open question.
    */
   it('refuses a guard-denied command however broad the pattern is', () => {
-    expect(verdict('git push', ['*']).allowed).toBe(false);
-    expect(verdict('git push origin main', ['git *']).allowed).toBe(false);
-    expect(verdict('npm publish', ['npm *']).allowed).toBe(false);
+    expect(verdict('git push', { autoAllow: ['*'] })).toEqual({
+      kind: 'ask',
+      why: 'the publish guard denied it',
+    });
+    expect(verdict('npm publish', { autoAllow: ['npm *'] }).why).toBe(
+      'the publish guard denied it',
+    );
+    // Denied even with no pattern in play at all, rather than left undecided.
+    expect(verdict('git push origin main', { autoAllow: [] }).kind).toBe('ask');
     // The same broad pattern still works for what the guard permits.
-    expect(verdict('git status', ['git *']).allowed).toBe(true);
+    expect(verdict('git status', { autoAllow: ['git *'] }).kind).toBe('allow');
   });
 
   /**
@@ -76,17 +109,46 @@ describe('what a pattern must never let through', () => {
    * different and worse thing than running a command they said they trust.
    */
   it('never applies to anything but Bash', () => {
-    expect(evaluateAutoAllow('AskUserQuestion', { command: 'npm ci' }, ['*'], POLICY)).toEqual({
-      allowed: false,
-    });
-    expect(evaluateAutoAllow('Write', { command: 'npm ci' }, ['*'], POLICY)).toEqual({
-      allowed: false,
-    });
+    for (const tool of ['AskUserQuestion', 'Write', 'Edit']) {
+      expect(applyRules(tool, { command: 'npm ci' }, rules({ autoAllow: ['*'] }), POLICY).kind).toBe(
+        'ask',
+      );
+    }
   });
 
   it('refuses input that carries no command string', () => {
-    expect(evaluateAutoAllow('Bash', {}, ['*'], POLICY).allowed).toBe(false);
-    expect(evaluateAutoAllow('Bash', { command: '   ' }, ['*'], POLICY).allowed).toBe(false);
-    expect(evaluateAutoAllow('Bash', null, ['*'], POLICY).allowed).toBe(false);
+    const wide = rules({ autoAllow: ['*'] });
+    expect(applyRules('Bash', {}, wide, POLICY).kind).toBe('ask');
+    expect(applyRules('Bash', { command: '   ' }, wide, POLICY).kind).toBe('ask');
+    expect(applyRules('Bash', null, wide, POLICY).kind).toBe('ask');
+  });
+});
+
+/**
+ * Narrowing beats widening.
+ *
+ * This is the rule the operator's mental model rests on — "let everything
+ * through except these" is only a safe thing to write if the exceptions win.
+ * Nothing downstream may override it either, which is why it is decided here
+ * rather than left to a caller.
+ */
+describe('alwaysAsk', () => {
+  it('beats a matching autoAllow, and says which pattern stopped it', () => {
+    expect(verdict('rm -rf build', { autoAllow: ['*'], alwaysAsk: ['rm *'] })).toEqual({
+      kind: 'ask',
+      why: 'alwaysAsk "rm *"',
+    });
+  });
+
+  it('lets everything else through when the allow list is wide open', () => {
+    const wide = { autoAllow: ['*'], alwaysAsk: ['rm *', 'curl *'] };
+    expect(verdict('npm run build', wide).kind).toBe('allow');
+    expect(verdict('curl https://example.com', wide).why).toBe('alwaysAsk "curl *"');
+  });
+
+  it('is matched as a whole-command glob like the allow list', () => {
+    const wide = { autoAllow: ['*'], alwaysAsk: ['* --force*'] };
+    expect(verdict('git clean -xdf --force', wide).kind).toBe('ask');
+    expect(verdict('git clean -xdf', wide).kind).toBe('allow');
   });
 });

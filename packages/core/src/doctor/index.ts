@@ -218,17 +218,22 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       },
     });
   }
-  const autoAllow = deps.config.agent.autoAllow;
+  const { autoAllow, alwaysAsk } = deps.config.agent;
   if (autoAllow.length > 0) {
+    const quoted = (xs: readonly string[]): string => xs.map((p) => `"${p}"`).join(', ');
     checks.push({
       id: 'policy.agentAutoAllow',
       status: 'warn',
-      // Printed verbatim, and the file is named: the machine layer sets this for
-      // every project on the box, so "which list is this" is the first question
-      // a reader has. A count would say a decision was made and not which one.
+      // Both lists printed verbatim, and both matter: the machine layer sets
+      // them for every project on the box, and the exceptions are the half that
+      // makes a wide allow list defensible. A count would say a decision was
+      // made and not which one.
       detail:
         `agent.autoAllow has ${autoAllow.length} pattern(s) — Bash commands matching them run without a person seeing them: ` +
-        autoAllow.map((p) => `"${p}"`).join(', '),
+        quoted(autoAllow) +
+        (alwaysAsk.length > 0
+          ? `. Except agent.alwaysAsk, which always reaches a person: ${quoted(alwaysAsk)}`
+          : '. Nothing is excepted — agent.alwaysAsk is empty.'),
       fix: {
         command: 'pied config set agent.autoAllow "[]"',
         automatable: false,
