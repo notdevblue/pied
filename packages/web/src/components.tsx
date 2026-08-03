@@ -245,6 +245,16 @@ export function ApprovalPanel({
   return (
     <div className="approval">
       <p className="prompt-q">Ready to publish — {agent.changedFiles.length} file(s) changed</p>
+      {/* Approving is the one irreversible thing on this page. "the project's
+          own build passes" and "nobody ever tried" must not look the same at
+          the moment it is clicked. */}
+      <p className={agent.validation === undefined ? 'muted' : agent.validation.ok ? 'ok' : 'bad'}>
+        {agent.validation === undefined
+          ? 'Unverified — this task named no check to run.'
+          : agent.validation.ok
+            ? `Verified — ${agent.validation.command} passed.`
+            : `Did not pass — ${agent.validation.command}.`}
+      </p>
       <ul className="files">
         {agent.changedFiles.map((f) => (
           <li key={f}>{f}</li>

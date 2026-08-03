@@ -11,6 +11,14 @@ export interface AgentSnapshot {
   readonly workspaceRoot?: string;
   readonly providerSessionId?: string;
   readonly changedFiles: readonly string[];
+  /**
+   * What the core's own run of `validateCommand` found.
+   *
+   * Absent means unproven — either the task named no command, or none has run
+   * yet. That is not the same as failed, and a reviewer has to be able to tell
+   * them apart before approving a publish.
+   */
+  readonly validation?: { readonly ok: boolean; readonly command: string };
   /** Unanswered questions / permission requests, oldest first. */
   readonly pending: readonly {
     readonly requestId: string;

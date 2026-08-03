@@ -89,6 +89,18 @@ packages/
 
 ## Things that look wrong and are not
 
+- **The core runs `validateCommand`; the agent's report is not the check.**
+  It used to be a sentence in the worker's prompt and nothing more, so
+  `--validate` read like a gate and behaved like a suggestion — a worker ran
+  `npm run typecheck && npm test`, watched it fail, wrote a completion summary,
+  and published a package that does not compile. `Engine.#validate` runs it in
+  the workspace, and nothing reaches AWAITING_APPROVAL without it. A failure
+  goes back to the agent, twice, because the agent is what can fix it and each
+  attempt is a whole turn; after that the work stays reviewable but cannot call
+  itself ready. Validation happens *before* READY_FOR_REVIEW rather than after,
+  or a UI says "ready" for as long as the build takes to fail. A task with no
+  command is `unverified`, which is a third thing from passed and failed, and
+  both the publish card and the web panel say which of the three it is.
 - **The screener is a model deciding a permission, and the rules still bound
   it.** `agent.screen.enabled` lets a model answer the requests `applyRules`
   returns as `undecided` — never a chained, quoted or redirected command, never

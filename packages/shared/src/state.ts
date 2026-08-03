@@ -82,6 +82,10 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   RUNNING: [
     'BLOCKED_ON_USER',
     'READY_FOR_REVIEW',
+    // A finished turn goes here first when the task named a `validateCommand`.
+    // Reaching READY_FOR_REVIEW before the check ran would let a UI say "ready"
+    // about work whose own build has not been tried yet.
+    'REVALIDATING',
     'ORPHANED',
     'PARKED',
     'COMPLETED',
@@ -99,6 +103,10 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   ],
   READY_FOR_REVIEW: [
     'AWAITING_APPROVAL',
+    // The core runs `validateCommand` from here before anything reaches review.
+    // Same activity the rebase path uses this state for — proving the change
+    // still holds — so it is the same state rather than a new one.
+    'REVALIDATING',
     'RUNNING',
     'NEEDS_REBASE',
     'COMPLETED',
@@ -109,7 +117,16 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   PUBLISHING: ['PUBLISHED', 'NEEDS_REBASE', 'FAILED'],
   PUBLISHED: [],
   NEEDS_REBASE: ['REVALIDATING', 'BLOCKED_ON_USER', 'DISCARDED', 'FAILED'],
-  REVALIDATING: ['READY_FOR_REVIEW', 'BLOCKED_ON_USER', 'ORPHANED', 'PARKED', 'FAILED', 'DISCARDED'],
+  // Back to RUNNING when the core hands a failing check to the agent to fix.
+  REVALIDATING: [
+    'READY_FOR_REVIEW',
+    'RUNNING',
+    'BLOCKED_ON_USER',
+    'ORPHANED',
+    'PARKED',
+    'FAILED',
+    'DISCARDED',
+  ],
   // Resuming re-attaches to the provider session; failing that is the same
   // situation a daemon restart produces, so it lands in the same place.
   PARKED: ['RUNNING', 'ORPHANED', 'DISCARDED'],

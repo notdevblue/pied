@@ -89,6 +89,18 @@ packages/
 
 ## Things that look wrong and are not
 
+- **The core runs `validateCommand`; the agent's report is not the check.**
+  It used to be a sentence in the worker's prompt and nothing more, so
+  `--validate` read like a gate and behaved like a suggestion — a worker ran
+  `npm run typecheck && npm test`, watched it fail, wrote a completion summary,
+  and published a package that does not compile. `Engine.#validate` runs it in
+  the workspace, and nothing reaches AWAITING_APPROVAL without it. A failure
+  goes back to the agent, twice, because the agent is what can fix it and each
+  attempt is a whole turn; after that the work stays reviewable but cannot call
+  itself ready. Validation happens *before* READY_FOR_REVIEW rather than after,
+  or a UI says "ready" for as long as the build takes to fail. A task with no
+  command is `unverified`, which is a third thing from passed and failed, and
+  both the publish card and the web panel say which of the three it is.
 - **The screener is a model deciding a permission, and the rules still bound
   it.** `agent.screen.enabled` lets a model answer the requests `applyRules`
   returns as `undecided` — never a chained, quoted or redirected command, never
@@ -384,6 +396,7 @@ Rules:
 ./pied project list [--json]           every project this machine knows, and its port
 ./pied project forget [dir]            drop one; its event log stays where it is
 ./pied daemon [--port N]               foreground; other commands auto-start it
+./pied mcp                             MCP server on stdio (for AI clients)
 ./pied tui                             the dashboard in this terminal
 ./pied open                            browser
 ./pied status [--json]
@@ -433,15 +446,29 @@ one and approving it dispatches the agents that do the work.
 
 ## Current scope
 
-Phase 2 is done: the orchestrator, the conflict/rebase path and the Perforce
-workspace pool are all in. One provider (`claude`), two VCS plugins (`git`,
-`p4`), one extension (`ext-gitlab`), no MCP surface yet. Three surfaces: web,
-CLI, and the TUI, which spans projects.
+Phase 3 is done: the MCP surface is in. Four surfaces: web, CLI, TUI (which
+spans projects), and MCP (stdio, for AI clients like Claude Desktop). One
+provider (`claude`), two VCS plugins (`git`, `p4`), one extension (`ext-gitlab`).
+
+The MCP surface (`packages/mcp`, launched by `pied mcp`) exposes Pied over the
+Model Context Protocol on stdio. It marshals Commands and calls CommandBus.execute
+with origin 'mcp' — no behaviour lives in the surface itself, exactly like the CLI.
+The hard invariants:
+
+- No tool exists for `plan.approve`, `publish.approve`, `approval.resolve`, or
+  any permission decision. `COMMAND_POLICY` refuses them, but the point is the
+  tool is not even registered — an external AI never sees an approval affordance.
+- The MCP tool set is a strict subset of what the CLI can do.
+- `agent.dispatch` from MCP is gated by config `mcp.allowDirectDispatch` (default
+  off). MCP proposes plans; humans approve them.
 
 Verified by execution, not just compilation:
 
 - `engine.integration.test.ts` and `orchestrator.test.ts` cover the engine,
   the orchestrator, and the rebase path with a scripted fake provider.
+- `mcp-surface.test.ts` asserts both invariants: no approval-shaped tool is
+  registered, and no agent can reach PROVISIONING through MCP without a
+  `plan.approve` event from web or cli in the log.
 - The `claude` adapter has been run against real Claude Code sessions: a
   question round trip, a blocked `git push`, an approved publish that reached
   the remote, and a real orchestrator run that read the project, split two bugs
@@ -468,8 +495,7 @@ So the two halves are deliberate and not symmetrical:
 
 The PreToolUse guard runs under every permission mode regardless.
 
-Not built yet: the MCP server, `provider-codex`, both `provider-ollama`
-variants, the Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/
-`validate`. The contracts they need already exist in `plugin-api` and
-`COMMAND_POLICY`; do not invent parallel ones. `plans/` holds them as
-`pied propose --file` inputs.
+Not built yet: `provider-codex`, both `provider-ollama` variants, the
+Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/`validate`. The
+contracts they need already exist in `plugin-api` and `COMMAND_POLICY`; do not
+invent parallel ones. `plans/` holds them as `pied propose --file` inputs.

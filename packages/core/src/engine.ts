@@ -120,6 +120,14 @@ const RESUME_TASK =
  */
 const SCREEN_TIMEOUT_MS = 20_000;
 
+/**
+ * How many times the core hands a failing validation back before stopping.
+ *
+ * Each one is a whole turn. An agent that cannot fix its own build twice is
+ * not going to on the fourth attempt, and by then nobody is watching the tokens.
+ */
+const MAX_VALIDATION_RETRIES = 2;
+
 const TIMED_OUT = Symbol('screen timed out');
 
 function timeout(ms: number): Promise<typeof TIMED_OUT> {
@@ -172,6 +180,14 @@ export class Engine {
   readonly #sessions = new Map<string, AgentSession>();
   readonly #workspaces = new Map<string, Workspace>();
   readonly #pendingApprovals = new Map<string, (approved: boolean) => void>();
+  /**
+   * Core-initiated validation retries, per agent.
+   *
+   * In memory rather than folded from the log: it bounds one run's patience,
+   * not the agent's history. A restart resetting it is the right answer — the
+   * operator restarted for a reason, and a fresh session deserves a fresh try.
+   */
+  readonly #attempts = new Map<string, number>();
 
   constructor(opts: EngineOptions) {
     this.#opts = opts;
@@ -899,18 +915,97 @@ export class Engine {
     const ws = await this.#workspaceFor(agentId);
     if (!ws || !this.#vcs) return;
 
-    this.#safeTransition(agentId, 'READY_FOR_REVIEW');
-
     const changed = await this.#vcs.provider.changedFiles(ws);
     if (changed.length === 0) {
-      // Nothing to publish. Leaving it in READY_FOR_REVIEW would read as
-      // "waiting on you" when there is nothing to wait for.
+      // Nothing to publish, and nothing to validate either. Leaving it in
+      // READY_FOR_REVIEW would read as "waiting on you" with nothing to wait for.
       this.#logger.info('agent finished with no changes', { agentId });
       this.#safeTransition(agentId, 'COMPLETED', 'finished with no file changes');
       return;
     }
+    // Validation comes before READY_FOR_REVIEW, not after. The other order let
+    // an agent sit in "ready" for as long as its own build took to fail.
+    if (!(await this.#validate(agentId, ws, agent.spec))) return;
+    this.#safeTransition(agentId, 'READY_FOR_REVIEW');
+
     this.#emit({ type: 'publish.requested', agentId, changedFiles: [...changed] });
     this.#safeTransition(agentId, 'AWAITING_APPROVAL');
+  }
+
+  /**
+   * Run the task's `validateCommand` and decide whether the work may be
+   * reviewed at all.
+   *
+   * It used to be a sentence in the worker's prompt and nothing more, which
+   * made `--validate` read like a gate and behave like a suggestion. A worker
+   * ran `npm run typecheck && npm test`, watched it fail twice, and wrote a
+   * completion summary; the package it published does not compile. The core
+   * has the workspace and the command, so the core runs it.
+   *
+   * A failure is handed back to the agent rather than to the user — it is the
+   * one that can fix it, and this is the same move the rebase path already
+   * makes. Bounded, because an agent that cannot fix its own build will not
+   * fix it on the fourth try either, and each attempt is a full turn.
+   *
+   * Returns whether the work may proceed to review.
+   */
+  async #validate(agentId: string, ws: Workspace, spec: TaskSpec): Promise<boolean> {
+    const command = spec.validateCommand;
+    // No command is not a failure. It is unproven, which the snapshot says so
+    // the reviewer knows which of the two they are looking at.
+    if (command === undefined) return true;
+
+    this.#safeTransition(agentId, 'REVALIDATING');
+    this.#emit({ type: 'agent.validated', agentId, command, phase: 'start' });
+
+    const startedAt = Date.now();
+    const result = await runShell(ws.root, command, this.#opts.config.workspace.setupTimeoutMs);
+    const durationMs = Date.now() - startedAt;
+
+    if (result.code === 0 && !result.timedOut) {
+      this.#emit({
+        type: 'agent.validated',
+        agentId,
+        command,
+        phase: 'ok',
+        detail: `passed in ${Math.round(durationMs / 1000)}s`,
+        durationMs,
+      });
+      this.#attempts.delete(agentId);
+      return true;
+    }
+
+    const detail = result.timedOut
+      ? `timed out after ${Math.round(durationMs / 1000)}s`
+      : tail(result.stderr || result.stdout, 2000);
+    this.#emit({ type: 'agent.validated', agentId, command, phase: 'failed', detail, durationMs });
+
+    const attempt = (this.#attempts.get(agentId) ?? 0) + 1;
+    this.#attempts.set(agentId, attempt);
+    const session = this.#sessions.get(agentId);
+
+    if (attempt <= MAX_VALIDATION_RETRIES && session) {
+      try {
+        await session.send(
+          `\`${command}\` does not pass in this workspace. This is the project's own check and ` +
+            `it was run for you after your turn, so the result below is what it actually did, ` +
+            `not a prediction. Fix the cause and stop when it passes.\n\n${detail}`,
+        );
+        this.#safeTransition(agentId, 'RUNNING', `validation failed (attempt ${attempt})`);
+        return false;
+      } catch (err) {
+        this.#logger.warn('could not hand the validation failure back', {
+          agentId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // Out of attempts, or no session left to tell. The work stays visible and
+    // reviewable — it just does not get to call itself ready. A person can
+    // still force it through with `pied diff` and an explicit publish request.
+    this.#safeTransition(agentId, 'READY_FOR_REVIEW', 'validation failed');
+    return false;
   }
 
   async #onOrchestratorComplete(agentId: string, structuredOutput: unknown): Promise<void> {

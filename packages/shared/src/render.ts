@@ -78,6 +78,18 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
       return { category: e.ok ? 'state' : 'error', text: e.detail };
     case 'workspace.acquired':
       return { category: 'state', text: `workspace ${e.root}` };
+    case 'agent.validated':
+      // The core running the project's own check, not the agent reporting on
+      // itself. Worth its own line for exactly that reason.
+      switch (e.phase) {
+        case 'start':
+          return { category: 'tool', text: `→ verifying: ${e.command}` };
+        case 'ok':
+          return { category: 'state', text: `${e.command} ${e.detail ?? 'passed'}` };
+        case 'failed':
+          return { category: 'error', text: `${e.command} failed — ${e.detail ?? ''}` };
+      }
+      return null;
     case 'workspace.setup':
       // Without this a dispatch that spends minutes on `npm ci` looks hung.
       switch (e.phase) {

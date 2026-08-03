@@ -84,6 +84,14 @@ export interface PublishEntry {
   readonly agentId: string;
   readonly title: string;
   readonly files: readonly string[];
+  /**
+   * What the core's own run of the task's check found, if there was one.
+   *
+   * On the card because this is the moment it matters: approving is the one
+   * irreversible thing here, and "the project's own build passes" and "nobody
+   * ever tried" should not look the same at that moment.
+   */
+  readonly validation?: { readonly ok: boolean; readonly command: string };
 }
 export interface OutboundEntry {
   readonly kind: 'outbound';
@@ -256,6 +264,7 @@ function gatesForAgent(a: AgentSnapshot): Gate[] {
       agentId: a.agentId,
       title: agentLabel(a.spec),
       files: a.changedFiles,
+      ...(a.validation === undefined ? {} : { validation: a.validation }),
     });
   }
   return gates;

@@ -249,9 +249,12 @@ describe('engine end to end', () => {
 
     const rt = await boot();
     const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    // The settled state, not READY_FOR_REVIEW: that one is passed through on
+    // the way to review, and this poll only ever caught it because an async git
+    // call happened to sit in the middle. Waiting on a window is not waiting.
     await waitFor(
       () => rt.engine.status(),
-      (s) => agentOf(s, agentId).state === 'READY_FOR_REVIEW',
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
       'the agent to finish',
     );
 
@@ -618,6 +621,90 @@ describe('engine end to end', () => {
       expect.objectContaining({ from: 'BLOCKED_ON_USER', to: 'RUNNING' }),
     );
     await rt2.bus.execute({ type: 'agent.discard', agentId }, 'cli');
+  });
+
+  /**
+   * The core runs `validateCommand`, because the agent's word is not a check.
+   *
+   * It used to be a sentence in the worker's prompt and nothing else, so
+   * `--validate` read like a gate and behaved like a suggestion. A real worker
+   * ran `npm run typecheck && npm test`, watched it fail, wrote a completion
+   * summary, and published a package that does not compile.
+   */
+  it('will not let work reach review when its validate command fails', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-val' },
+      { kind: 'write', path: 'greeting.txt', content: 'hello' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute(
+      { type: 'agent.dispatch', task: { ...TASK, validateCommand: 'exit 7' } },
+      'cli',
+    );
+
+    // Two handed-back attempts, then it stops trying: the fake writes the same
+    // file each turn and never fixes anything, which is the agent that cannot.
+    const settled = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'READY_FOR_REVIEW',
+      'the agent to stop short of review-ready',
+      30_000,
+    );
+    const agent = agentOf(settled, agentId);
+    expect(agent.state).not.toBe('AWAITING_APPROVAL');
+    expect(agent.validation).toEqual({ ok: false, command: 'exit 7' });
+
+    // And it is refused even if something asks for the publish anyway.
+    const events = [...rt.log.read(0)].map((e) => e.event);
+    expect(events.some((e) => e.type === 'publish.requested')).toBe(false);
+    const failures = events.filter((e) => e.type === 'agent.validated' && e.phase === 'failed');
+    expect(failures.length).toBeGreaterThan(1);
+  });
+
+  it('lets work through, and says so, when the validate command passes', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-val-ok' },
+      { kind: 'write', path: 'greeting.txt', content: 'hello' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute(
+      { type: 'agent.dispatch', task: { ...TASK, validateCommand: 'exit 0' } },
+      'cli',
+    );
+    const ready = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach review',
+    );
+    expect(agentOf(ready, agentId).validation).toEqual({ ok: true, command: 'exit 0' });
+  });
+
+  /**
+   * No command is unproven, which is not the same as failed.
+   *
+   * A reviewer approving a publish has to be able to tell "this passed the
+   * project's own check" from "nobody checked anything", and the snapshot is
+   * where that distinction has to survive.
+   */
+  it('marks work unproven rather than validated when no command was given', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-noval' },
+      { kind: 'write', path: 'greeting.txt', content: 'hello' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const ready = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach review',
+    );
+    expect(agentOf(ready, agentId).validation).toBeUndefined();
   });
 
   it('refuses to release a workspace as published when nothing was pushed', async () => {

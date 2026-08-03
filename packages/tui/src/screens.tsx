@@ -488,6 +488,17 @@ export function renderEntry(
     case 'publish':
       return [
         ...say(entry.author, `ready to publish — ${entry.files.length} file(s)`, attention),
+        line(
+          `${' '.repeat(AUTHOR_WIDTH)}   ${
+            entry.validation === undefined
+              ? 'unverified — this task named no check to run'
+              : entry.validation.ok
+                ? `verified — ${entry.validation.command} passed`
+                : `DID NOT PASS — ${entry.validation.command}`
+          }`,
+          entry.validation?.ok === true ? ok : entry.validation === undefined ? muted : danger,
+          width,
+        ),
         ...entry.files.slice(0, 5).map((f) => line(`${' '.repeat(AUTHOR_WIDTH)}   ${f}`, muted, width)),
         ...keys(selected, '⏎ decide', accent),
       ];

@@ -154,6 +154,23 @@ export type DomainEvent =
       readonly durationMs?: number;
     }
   | {
+      /**
+       * The task's `validateCommand`, run by the core in the agent's workspace.
+       *
+       * Run here rather than trusted to the agent. It was only ever a sentence
+       * in the worker's prompt, and a worker published a package that did not
+       * compile: it ran the command, saw it fail, and wrote a completion
+       * summary anyway. A report is a claim; this is the check.
+       */
+      readonly type: 'agent.validated';
+      readonly agentId: string;
+      readonly command: string;
+      readonly phase: 'start' | 'ok' | 'failed';
+      /** Present on `ok` and `failed`; the tail of the output on a failure. */
+      readonly detail?: string;
+      readonly durationMs?: number;
+    }
+  | {
       readonly type: 'workspace.released';
       readonly agentId: string;
       readonly workspaceId: string;
