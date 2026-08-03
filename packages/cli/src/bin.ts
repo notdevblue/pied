@@ -48,6 +48,7 @@ setup
 
 running
   pied daemon [--port N]          run the daemon in the foreground
+  pied mcp                        run the MCP server on stdio (for AI clients)
   pied tui                        the dashboard, in this terminal
   pied open                       start the daemon if needed and open the browser
   pied events [--since N] [--json]  dump the event log and exit
@@ -67,6 +68,8 @@ work
   pied deny   <agentId> <requestId> ["<why>"]
   pied diff   <agentId> [file]
   pied approve <agentId>          approve the publish (push/submit)
+  pied park   <agentId>           stop it and keep the workspace; resume later
+  pied resume <agentId>           pick a parked agent back up
   pied discard <agentId>
   pied confirm|reject <approvalId>  decide an extension's outbound action
 
@@ -83,6 +86,7 @@ const DAEMON_FREE = new Set([
   'project',
   'install',
   'uninstall',
+  'mcp',
 ]);
 
 function webDir(): string | undefined {
@@ -105,6 +109,25 @@ function tuiEntry(): string | undefined {
     '..',
     '..',
     'tui',
+    'dist',
+    'index.js',
+  );
+  return existsSync(entry) ? entry : undefined;
+}
+
+/**
+ * The MCP server is reached by path for the same reason as the TUI.
+ *
+ * It depends on @pied/core but not on the CLI, so there's no cycle risk — it is
+ * kept out of the module graph to avoid pulling in @modelcontextprotocol/sdk for
+ * every CLI command.
+ */
+function mcpEntry(): string | undefined {
+  const entry = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '..',
+    '..',
+    'mcp',
     'dist',
     'index.js',
   );
@@ -338,6 +361,37 @@ async function main(argv: string[]): Promise<number> {
     await new Promise<never>(() => {}); // run until signalled
   }
 
+  if (cmd === 'mcp') {
+    // MCP server over stdio. Creates its own runtime — it does not talk to the
+    // daemon, it is the daemon for its MCP client. This mirrors how the CLI's
+    // daemon command works.
+    if (asJson) {
+      throw new CliError(
+        {
+          code: 'usage',
+          message: '`pied mcp` speaks MCP over stdio; --json makes no sense here',
+          hint: 'Use `pied status --json` for machine-readable status.',
+        },
+        2,
+      );
+    }
+    const entry = mcpEntry();
+    if (entry === undefined) {
+      throw new CliError({
+        code: 'mcp.notBuilt',
+        message: 'the MCP server is not built',
+        hint: 'Run `npm run build` at the repo root.',
+      });
+    }
+    const runtime = await createRuntime({ projectDir });
+    const mod = (await import(pathToFileURL(entry).href)) as {
+      runMcpServer: (o: { bus: typeof runtime.bus; config: typeof runtime.config }) => Promise<void>;
+    };
+    await mod.runMcpServer({ bus: runtime.bus, config: runtime.config });
+    await runtime.dispose();
+    return 0;
+  }
+
   if (cmd === 'tui') {
     // The one interactive command, and the only one that owns its own client —
     // it holds the socket open for as long as the user is looking at it.
@@ -557,6 +611,22 @@ async function main(argv: string[]): Promise<number> {
         });
         if (asJson) emitJson({ ok: true });
         else emitLine(cmd === 'confirm' ? 'approved' : 'denied');
+        return 0;
+      }
+
+      case 'park': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        await client.execute({ type: 'agent.park', agentId });
+        if (asJson) emitJson({ ok: true });
+        else emitLine('parked. its workspace is still held — `pied resume` picks it back up.');
+        return 0;
+      }
+
+      case 'resume': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        await client.execute({ type: 'agent.resume', agentId });
+        if (asJson) emitJson({ ok: true });
+        else emitLine('resumed');
         return 0;
       }
 

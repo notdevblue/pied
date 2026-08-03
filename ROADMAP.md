@@ -99,6 +99,40 @@ Small, real, and each one found by using the thing rather than reading it.
   one tool that can reach outside, and the human answering its permission
   prompt is the whole boundary. Sandboxing it was considered and declined — the
   cost lands on every legitimate command an agent runs.
+- **Nothing stops a `provider-codex` worker from pushing.** `codex exec` has
+  no pre-execution approval hook, so layers 1 and 2 are both absent and layer 3
+  — only the core calls `WorkspaceProvider.publish()` — does not reach the
+  agent's own shell. `probe()` warns and the adapter reports each publish verb
+  it watched go by, which is visibility, not a gate. Closing it needs either a
+  sandbox that provably blocks egress or a codex release with a hook.
+- **Whether `codex exec --sandbox workspace-write` blocks network egress is
+  still unmeasured.** `codex sandbox` has a separate
+  `--sandbox-state-disable-network` flag, which suggests it does not, but the
+  subcommand needs a `[permissions]` profile in the user's `~/.codex/config.toml`
+  to run at all, and writing to a user's codex config to answer a question is
+  not a thing to do quietly. Until it is measured the capability stays `none`,
+  which is the rule: never claim `sandbox` you have not verified.
+- **A screened command costs 7–12 seconds.** Measured on a live run with
+  `claude-haiku-4-5`: two screened commands took 11.7s and 7.2s, against 7ms
+  for one the allow list matched. Almost all of it is session startup — the
+  screener reuses `AgentAdapter.start`, so judging one line spawns a whole
+  provider session. Keeping a warm session would amortise it and would also let
+  one judgement see the last one, which is the isolation the screener depends
+  on; that is the trade, and it has not been made.
+- **`agent.alwaysAsk` is absolute, so it cannot be narrowed again.** `npx *` in
+  the exception list also stops `npx tsc --noEmit`, however specific the
+  `autoAllow` entry is. Deliberate — an exception a longer pattern could beat
+  is not an exception — but it means "this one form of a risky command is
+  fine" is not expressible, and the choice is between prompting for all of them
+  and letting the screener judge them.
+- **`agent.autoAllow` is per-machine, not per-agent.** One list covers every
+  agent in a project, so "this one may run the test suite unattended, that one
+  may not" is not expressible. Fine while the list holds build and test
+  commands; a problem the first time someone wants a wider list for one task.
+- **The pty test is flaky under a full parallel run.** It owns a real daemon and
+  a pseudo terminal, and loses the race for CPU against 28 other files roughly
+  one run in three; alone it passes every time. Nothing is wrong with the code
+  it tests, which is exactly why it should not stay this way.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps

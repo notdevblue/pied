@@ -31,6 +31,14 @@ export interface AgentRecord {
   providerSessionId?: string;
   changedFiles: string[];
   pending: PendingRequest[];
+  /**
+   * What the core's own run of `validateCommand` found, if it ran.
+   *
+   * Absent means unproven, which is not the same as failed — a task with no
+   * validateCommand reaches review having demonstrated nothing, and a reviewer
+   * should be able to tell those apart at a glance.
+   */
+  validation?: { ok: boolean; command: string };
   lastError?: string;
 }
 
@@ -128,7 +136,9 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       // not pending — it is unanswerable. The engine records an explicit denial
       // for these now, but logs written before it did would otherwise replay a
       // discarded agent still advertising four permission prompts.
-      if (TERMINAL_STATES.includes(e.to) || e.to === 'ORPHANED') a.pending = [];
+      if (TERMINAL_STATES.includes(e.to) || e.to === 'ORPHANED' || e.to === 'PARKED') {
+        a.pending = [];
+      }
       break;
     }
 
@@ -198,6 +208,17 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       break;
     }
 
+    case 'agent.validated': {
+      const a = world.agents.get(e.agentId);
+      // Cleared on `start`, deliberately: while a check is running, the last
+      // run's verdict is not the answer to "has this been proven".
+      if (a) {
+        a.validation =
+          e.phase === 'start' ? undefined : { ok: e.phase === 'ok', command: e.command };
+      }
+      break;
+    }
+
     case 'approval.requested':
       world.approvals.set(e.approvalId, {
         approvalId: e.approvalId,
@@ -262,6 +283,7 @@ export function toAgentSnapshot(a: AgentRecord): AgentSnapshot {
     ...(a.workspaceRoot === undefined ? {} : { workspaceRoot: a.workspaceRoot }),
     ...(a.providerSessionId === undefined ? {} : { providerSessionId: a.providerSessionId }),
     changedFiles: [...a.changedFiles],
+    ...(a.validation === undefined ? {} : { validation: a.validation }),
     pending: a.pending.map((p) => ({
       requestId: p.requestId,
       kind: p.kind,

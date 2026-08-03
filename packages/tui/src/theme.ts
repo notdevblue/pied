@@ -118,6 +118,10 @@ export const STATE_LOOK: Readonly<Record<AgentState, { glyph: string; tone: Tone
   NEEDS_REBASE: { glyph: '⇄', tone: 'working' },
   REVALIDATING: { glyph: '⟳', tone: 'working' },
   ORPHANED: { glyph: '⚑', tone: 'needsYou' },
+  // Muted, not attention: parked is the one stopped state that is stopped
+  // because someone said so. Colouring it like an orphan would nag about a
+  // decision the user has already made.
+  PARKED: { glyph: '⏸', tone: 'muted' },
   COMPLETED: { glyph: '✓', tone: 'muted' },
   DISCARDED: { glyph: '✗', tone: 'muted' },
   FAILED: { glyph: '✗', tone: 'bad' },

@@ -20,7 +20,26 @@ describe('what a worker is told', () => {
     expect(text).toMatch(/before you report this done/i);
   });
 
-  it('leaves the instruction alone when there is nothing to validate with', () => {
-    expect(workerTask(BASE)).toBe(BASE.instruction);
+  it('keeps the user’s words first and adds nothing else without a reason to', () => {
+    const text = workerTask(BASE);
+    expect(text.startsWith(BASE.instruction)).toBe(true);
+    expect(text).not.toMatch(/before you report this done/i);
+  });
+
+  /**
+   * Two hedges, one cost.
+   *
+   * Workers wrapped commands as `cd "<workspace>" && …` and appended `2>&1`.
+   * Both are redundant — the cwd is the workspace, and the Bash tool returns
+   * stderr either way — and both make a command chained or redirected, which
+   * `agent.autoAllow` never accepts. Between them they were enough to stop a
+   * standing permission from firing once across a real run.
+   */
+  it('tells the worker what it does not have to hedge against', () => {
+    for (const spec of [BASE, { ...BASE, validateCommand: 'npm test' }]) {
+      const text = workerTask(spec);
+      expect(text).toMatch(/already running inside your own workspace/i);
+      expect(text).toMatch(/2>&1/);
+    }
   });
 });

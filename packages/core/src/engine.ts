@@ -31,6 +31,8 @@ import {
   type AgentRecord,
   type WorldState,
 } from './projection.js';
+import { applyRules, type RuleVerdict } from './autoallow.js';
+import { SCREEN_SCHEMA, readVerdict, screenPrompt, type ScreenVerdict } from './screen.js';
 import { buildGuardPolicy, buildReadOnlyGuardPolicy } from './publish/guard.js';
 import { findStaleAgents } from './publish/overlap.js';
 import { runDoctor } from './doctor/index.js';
@@ -53,13 +55,86 @@ import { runShell, tail } from './shell.js';
  * the stored `spec.instruction` so the log keeps the user's words.
  */
 export function workerTask(spec: TaskSpec): string {
-  if (spec.validateCommand === undefined) return spec.instruction;
-  return (
-    `${spec.instruction}\n\n` +
-    `Before you report this done, run \`${spec.validateCommand}\` in this workspace and ` +
-    `include its actual result. If it fails, fix the cause and run it again. ` +
-    `Do not describe the change as working on the strength of having written it.`
-  );
+  const parts = [spec.instruction, CWD_NOTE];
+  if (spec.validateCommand !== undefined) {
+    parts.push(
+      `Before you report this done, run \`${spec.validateCommand}\` and include its actual ` +
+        `result. If it fails, fix the cause and run it again. Do not describe the change as ` +
+        `working on the strength of having written it.`,
+    );
+  }
+  return parts.join('\n\n');
+}
+
+/**
+ * Told where it already is, and what it does not have to spell out.
+ *
+ * Both habits here are hedges an agent makes because it cannot see its own
+ * environment, and both are expensive for the same reason. Every observed
+ * worker wrapped commands as `cd "<workspace>" && …`, and most appended
+ * `2>&1`. Neither does anything: the session's cwd *is* the workspace, and the
+ * Bash tool already returns stderr — measured, both here and in a worker's own
+ * transcript, on a failing command as well as a passing one.
+ *
+ * The cost is not cosmetic. A chained or redirected command is never eligible
+ * for `agent.autoAllow` (see `autoallow.ts`, rule 2), so these two hedges alone
+ * were enough to make a standing permission never fire once across a real run.
+ * The fix belongs here rather than in the guard: relaxing rule 2 to admit `&&`
+ * or `>` would trade the thing that makes the feature safe for the thing that
+ * makes it convenient, and `npm run build > ~/.ssh/authorized_keys` is what
+ * that trade costs.
+ */
+const CWD_NOTE =
+  'Two things about this environment, so you do not have to hedge against them. ' +
+  'You are already running inside your own workspace — it is this session\'s working ' +
+  'directory and nothing else is using it, so run commands plainly ' +
+  '(`npm run typecheck`) rather than prefixing them with `cd`. And the Bash tool ' +
+  'already returns stderr along with stdout, on failure as well as success, so do ' +
+  'not append `2>&1`. Plain commands are also the ones the user can pre-approve; ' +
+  'chaining or redirecting one puts it back in front of a person.';
+
+/**
+ * What a resumed agent is told, instead of its original task.
+ *
+ * Re-sending the task would read as "start over" to a session that has already
+ * done half of it. What the agent genuinely cannot know is that it was stopped
+ * on purpose, that its last tool call was cut off rather than refused on the
+ * merits, and that the workspace is therefore in whatever state that left.
+ *
+ * `CWD_NOTE` rides along because a resumed session is still a new session: it
+ * inherits none of the previous one's context and will hedge exactly the same
+ * way unless told not to.
+ */
+const RESUME_TASK =
+  'You were paused by the user and your session was closed; you are now resumed. ' +
+  'The task has not changed and nobody has rejected your work. Your last action may ' +
+  'have been cut short, so check the state of the workspace before you rely on it, ' +
+  `then carry on from where you left off.\n\n${CWD_NOTE}`;
+
+/**
+ * How long a screener gets before the question goes to a person anyway.
+ *
+ * It sits in front of a command the agent is waiting on, so the cost of
+ * waiting is paid twice — once by the agent and once by whoever is watching.
+ * A screener slower than this is not saving anyone anything.
+ */
+const SCREEN_TIMEOUT_MS = 20_000;
+
+/**
+ * How many times the core hands a failing validation back before stopping.
+ *
+ * Each one is a whole turn. An agent that cannot fix its own build twice is
+ * not going to on the fourth attempt, and by then nobody is watching the tokens.
+ */
+const MAX_VALIDATION_RETRIES = 2;
+
+const TIMED_OUT = Symbol('screen timed out');
+
+function timeout(ms: number): Promise<typeof TIMED_OUT> {
+  return new Promise((resolve) => {
+    // Unref'd: a pending screener must not hold the process open at shutdown.
+    setTimeout(() => resolve(TIMED_OUT), ms).unref?.();
+  });
 }
 
 export class EngineError extends Error {
@@ -105,6 +180,14 @@ export class Engine {
   readonly #sessions = new Map<string, AgentSession>();
   readonly #workspaces = new Map<string, Workspace>();
   readonly #pendingApprovals = new Map<string, (approved: boolean) => void>();
+  /**
+   * Core-initiated validation retries, per agent.
+   *
+   * In memory rather than folded from the log: it bounds one run's patience,
+   * not the agent's history. A restart resetting it is the right answer — the
+   * operator restarted for a reason, and a fresh session deserves a fresh try.
+   */
+  readonly #attempts = new Map<string, number>();
 
   constructor(opts: EngineOptions) {
     this.#opts = opts;
@@ -140,55 +223,79 @@ export class Engine {
   }
 
   async #recoverAgents(): Promise<void> {
+    // PARKED is deliberately absent: a restart must not undo a decision to
+    // stop. A parked agent comes back when someone resumes it, not when the
+    // daemon happens to start again.
     const revivable: AgentState[] = ['RUNNING', 'BLOCKED_ON_USER', 'REVALIDATING', 'PROVISIONING'];
     for (const agent of this.#world.agents.values()) {
       if (!revivable.includes(agent.state)) continue;
+      await this.#reattach(
+        agent,
+        'daemon restarted; provider cannot resume',
+        'the daemon restarted before this was decided',
+      );
+    }
+  }
 
-      const adapter = this.#registry.provider(agent.spec.provider);
-      // An orchestrator works in the project directory, so it needs no lease to
-      // come back — only a resumable session.
-      const cwd =
-        agent.kind === 'orchestrator' ? this.#opts.projectDir : agent.workspaceRoot;
-      const canResume =
-        adapter?.capabilities.resume === true &&
-        agent.providerSessionId !== undefined &&
-        cwd !== undefined;
+  /**
+   * Put a live session back under an agent that has none.
+   *
+   * Shared by restart recovery and `resume`, because they are the same problem:
+   * the log rebuilt the view, and a child process has to be started against the
+   * provider's own session id to make it real again. Failure lands in ORPHANED
+   * either way — the work is still on disk and still leased.
+   */
+  async #reattach(
+    agent: AgentRecord,
+    cannotResume: string,
+    cancelReason: string,
+    task?: string,
+  ): Promise<boolean> {
+    const adapter = this.#registry.provider(agent.spec.provider);
+    // An orchestrator works in the project directory, so it needs no lease to
+    // come back — only a resumable session.
+    const cwd = agent.kind === 'orchestrator' ? this.#opts.projectDir : agent.workspaceRoot;
+    const canResume =
+      adapter?.capabilities.resume === true &&
+      agent.providerSessionId !== undefined &&
+      cwd !== undefined;
 
-      if (!canResume) {
-        this.#transition(agent.agentId, 'ORPHANED', 'daemon restarted; provider cannot resume');
-        continue;
-      }
+    if (!canResume) {
+      this.#transition(agent.agentId, 'ORPHANED', cannotResume);
+      return false;
+    }
 
-      try {
-        const session = await adapter!.start({
-          agentId: agent.agentId,
-          task: agent.kind === 'orchestrator' ? agent.spec.instruction : workerTask(agent.spec),
-          cwd: cwd!,
-          ...(agent.spec.model === undefined ? {} : { model: agent.spec.model }),
-          guard:
-            agent.kind === 'orchestrator'
-              ? buildReadOnlyGuardPolicy(cwd!)
-              : buildGuardPolicy(cwd!),
-          ...(agent.kind === 'orchestrator' ? { outputSchema: PLAN_SCHEMA } : {}),
-          resume: { providerSessionId: agent.providerSessionId! },
-          ...(agent.spec.validateCommand === undefined
-            ? {}
-            : { validateCommand: agent.spec.validateCommand }),
-        });
-        this.#sessions.set(agent.agentId, session);
-        // The state does not change on a successful re-attach, so #transition
-        // does not fire — but the old session's questions died with it just the
-        // same, and offering them again would be offering a dead requestId.
-        this.#cancelPending(agent.agentId, 'the daemon restarted before this was decided');
-        void this.#pump(agent.agentId, session);
-        this.#logger.info('re-attached agent after restart', { agentId: agent.agentId });
-      } catch (err) {
-        this.#transition(
-          agent.agentId,
-          'ORPHANED',
-          `re-attach failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+    try {
+      const session = await adapter!.start({
+        agentId: agent.agentId,
+        task:
+          task ??
+          (agent.kind === 'orchestrator' ? agent.spec.instruction : workerTask(agent.spec)),
+        cwd: cwd!,
+        ...(agent.spec.model === undefined ? {} : { model: agent.spec.model }),
+        guard:
+          agent.kind === 'orchestrator' ? buildReadOnlyGuardPolicy(cwd!) : buildGuardPolicy(cwd!),
+        ...(agent.kind === 'orchestrator' ? { outputSchema: PLAN_SCHEMA } : {}),
+        resume: { providerSessionId: agent.providerSessionId! },
+        ...(agent.spec.validateCommand === undefined
+          ? {}
+          : { validateCommand: agent.spec.validateCommand }),
+      });
+      this.#sessions.set(agent.agentId, session);
+      // On a restart the state does not change, so #transition does not fire —
+      // but the old session's questions died with it just the same, and
+      // offering them again would be offering a dead requestId.
+      this.#cancelPending(agent.agentId, cancelReason);
+      void this.#pump(agent.agentId, session);
+      this.#logger.info('re-attached agent', { agentId: agent.agentId });
+      return true;
+    } catch (err) {
+      this.#transition(
+        agent.agentId,
+        'ORPHANED',
+        `re-attach failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
     }
   }
 
@@ -228,8 +335,17 @@ export class Engine {
       to,
       ...(reason === undefined ? {} : { reason }),
     });
-    if (TERMINAL_STATES.includes(to) || to === 'ORPHANED') {
-      this.#cancelPending(agentId, `the agent ended as ${to} before anyone decided`);
+    // PARKED belongs here with ORPHANED and the terminal states: all of them
+    // hold no live session, so every requestId still on offer is dead. A parked
+    // agent that kept advertising them would hand back a prompt that resolves
+    // nothing.
+    if (TERMINAL_STATES.includes(to) || to === 'ORPHANED' || to === 'PARKED') {
+      this.#cancelPending(
+        agentId,
+        to === 'PARKED'
+          ? 'the user paused this agent before deciding; ask again after it resumes'
+          : `the agent ended as ${to} before anyone decided`,
+      );
     }
 
     void this.#registry.notifyStateChange({
@@ -588,7 +704,9 @@ export class Engine {
             });
             this.#safeTransition(agentId, 'BLOCKED_ON_USER');
             break;
-          case 'approve':
+          case 'approve': {
+            // Logged before the decision either way: the record of what was
+            // asked is what makes a standing permission auditable afterwards.
             this.#emit({
               type: 'agent.approvalRequested',
               agentId,
@@ -596,8 +714,32 @@ export class Engine {
               tool: ev.tool,
               input: ev.input,
             });
+            const verdict = this.#decide(agentId, ev.tool, ev.input);
+            if (verdict.kind === 'allow') {
+              await this.#autoRespond(agentId, ev.requestId, session, {
+                autoAllowPattern: verdict.pattern,
+              });
+              break;
+            }
+            if (verdict.kind === 'undecided' && this.#opts.config.agent.screen.enabled) {
+              const screened = await this.#screen(agentId, verdict.command);
+              if (screened.allow) {
+                await this.#autoRespond(agentId, ev.requestId, session, {
+                  screenReason: screened.reason,
+                });
+                break;
+              }
+              // Recorded even when it refuses. "Why did this stop?" is the
+              // question a screener creates, and the card cannot answer it.
+              this.#logger.info('screener sent a command to the user', {
+                agentId,
+                command: verdict.command,
+                reason: screened.reason,
+              });
+            }
             this.#safeTransition(agentId, 'BLOCKED_ON_USER');
             break;
+          }
           case 'guardDenied':
             this.#emit({
               type: 'guard.denied',
@@ -620,6 +762,127 @@ export class Engine {
       this.#emit({ type: 'agent.error', agentId, message });
       this.#safeTransition(agentId, 'FAILED', message);
     }
+  }
+
+  /**
+   * Whether anything but a person can answer this one.
+   *
+   * The guard policy comes from the agent's own workspace, so a rule is checked
+   * against the same deny list the worker session runs under. An agent with no
+   * workspace — the orchestrator — is never eligible: it is read-only and has
+   * no Bash to approve in the first place.
+   */
+  #decide(agentId: string, tool: string, input: unknown): RuleVerdict {
+    const root = this.#world.agents.get(agentId)?.workspaceRoot;
+    if (root === undefined) return { kind: 'ask', why: 'this agent has no workspace' };
+    return applyRules(tool, input, this.#opts.config.agent, buildGuardPolicy(root));
+  }
+
+  /**
+   * A one-shot session that answers one question and stops.
+   *
+   * Every exit that is not an explicit `allow` is an `ask`, including the ones
+   * that are nobody's fault: no provider, no structured output, a crash, a
+   * session that never finishes. The session is closed in a `finally` — a
+   * screener that hangs would otherwise leak a child process per prompt, which
+   * on a busy agent is worse than the delay it was added to avoid.
+   */
+  async #screen(agentId: string, command: string): Promise<ScreenVerdict> {
+    const agent = this.#world.agents.get(agentId);
+    const root = agent?.workspaceRoot;
+    if (!agent || root === undefined) return { allow: false, reason: 'no workspace to judge against' };
+
+    const providerId = this.#opts.config.defaultProvider ?? agent.spec.provider;
+    const adapter = this.#registry.provider(providerId);
+    if (!adapter) return { allow: false, reason: `provider ${providerId} is not loaded` };
+    if (!adapter.capabilities.structuredOutput) {
+      return { allow: false, reason: `provider ${providerId} cannot return a structured verdict` };
+    }
+
+    const model = this.#opts.config.agent.screen.model;
+    let session: AgentSession | undefined;
+    try {
+      session = await adapter.start({
+        agentId: `screen-${this.#newId()}`,
+        task: screenPrompt(command, root),
+        // The project, read-only: the screener answers from the command string,
+        // and pointing it at the worktree would invite it to go reading files
+        // the worker just wrote.
+        cwd: this.#opts.projectDir,
+        guard: buildReadOnlyGuardPolicy(this.#opts.projectDir),
+        outputSchema: SCREEN_SCHEMA,
+        ...(model === undefined ? {} : { model }),
+      });
+      const answered = this.#firstStructuredOutput(session);
+      const output = await Promise.race([answered, timeout(SCREEN_TIMEOUT_MS)]);
+      if (output === TIMED_OUT) {
+        return { allow: false, reason: `the screener did not answer within ${SCREEN_TIMEOUT_MS}ms` };
+      }
+      return readVerdict(output);
+    } catch (err) {
+      return { allow: false, reason: `the screener failed: ${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      await session?.close().catch(() => undefined);
+    }
+  }
+
+  /** The `done` payload, or nothing if the session ends without one. */
+  async #firstStructuredOutput(session: AgentSession): Promise<unknown> {
+    for await (const ev of session.events) {
+      if (ev.kind === 'done') return ev.structuredOutput;
+      if (ev.kind === 'error') throw new Error(ev.message);
+    }
+    return undefined;
+  }
+
+  /**
+   * The one place a request is answered by anything other than a person.
+   *
+   * Single on purpose: `respondTool` and this have to end the same way, and the
+   * ending is easy to get wrong — see the `RUNNING` transition below. A second
+   * copy for a second kind of automatic decision would inherit the omission.
+   */
+  async #autoRespond(
+    agentId: string,
+    requestId: string,
+    session: AgentSession,
+    decidedBy: { autoAllowPattern?: string; screenReason?: string },
+  ): Promise<void> {
+    try {
+      // Safe to await inside the pump: `respond` resolves the provider's stored
+      // resolver and the event queue buffers, so nothing is waiting on this
+      // loop to come back around.
+      await session.respond(requestId, { type: 'approve' });
+    } catch (err) {
+      // A stale requestId means the session moved on without us. Fall back to
+      // the human gate rather than losing the request.
+      this.#logger.warn('auto-allow could not respond', {
+        agentId,
+        requestId,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      this.#safeTransition(agentId, 'BLOCKED_ON_USER');
+      return;
+    }
+    this.#emit({
+      type: 'agent.responded',
+      agentId,
+      requestId,
+      // No person decided this. The log should not imply one did — but it
+      // should say which rule they wrote did.
+      origin: 'system',
+      response: { type: 'approve' },
+      ...decidedBy,
+    });
+    // Same ending as `respondTool`, and for the same reason: a request has been
+    // answered, so the agent is working again. Usually a no-op, since the state
+    // was RUNNING before the request and #transition ignores from === to. It
+    // matters after a restart, which leaves a recovered agent in
+    // BLOCKED_ON_USER on purpose — without this the auto-allow path answers
+    // every request and never restores RUNNING, so an agent editing files and
+    // running tests reports itself as waiting on a person who has nothing to
+    // answer.
+    this.#safeTransition(agentId, 'RUNNING');
   }
 
   /** The task's own effort if it named one, otherwise whatever the config says. */
@@ -649,21 +912,100 @@ export class Engine {
       return;
     }
 
-    const ws = this.#workspaces.get(agentId);
+    const ws = await this.#workspaceFor(agentId);
     if (!ws || !this.#vcs) return;
-
-    this.#safeTransition(agentId, 'READY_FOR_REVIEW');
 
     const changed = await this.#vcs.provider.changedFiles(ws);
     if (changed.length === 0) {
-      // Nothing to publish. Leaving it in READY_FOR_REVIEW would read as
-      // "waiting on you" when there is nothing to wait for.
+      // Nothing to publish, and nothing to validate either. Leaving it in
+      // READY_FOR_REVIEW would read as "waiting on you" with nothing to wait for.
       this.#logger.info('agent finished with no changes', { agentId });
       this.#safeTransition(agentId, 'COMPLETED', 'finished with no file changes');
       return;
     }
+    // Validation comes before READY_FOR_REVIEW, not after. The other order let
+    // an agent sit in "ready" for as long as its own build took to fail.
+    if (!(await this.#validate(agentId, ws, agent.spec))) return;
+    this.#safeTransition(agentId, 'READY_FOR_REVIEW');
+
     this.#emit({ type: 'publish.requested', agentId, changedFiles: [...changed] });
     this.#safeTransition(agentId, 'AWAITING_APPROVAL');
+  }
+
+  /**
+   * Run the task's `validateCommand` and decide whether the work may be
+   * reviewed at all.
+   *
+   * It used to be a sentence in the worker's prompt and nothing more, which
+   * made `--validate` read like a gate and behave like a suggestion. A worker
+   * ran `npm run typecheck && npm test`, watched it fail twice, and wrote a
+   * completion summary; the package it published does not compile. The core
+   * has the workspace and the command, so the core runs it.
+   *
+   * A failure is handed back to the agent rather than to the user — it is the
+   * one that can fix it, and this is the same move the rebase path already
+   * makes. Bounded, because an agent that cannot fix its own build will not
+   * fix it on the fourth try either, and each attempt is a full turn.
+   *
+   * Returns whether the work may proceed to review.
+   */
+  async #validate(agentId: string, ws: Workspace, spec: TaskSpec): Promise<boolean> {
+    const command = spec.validateCommand;
+    // No command is not a failure. It is unproven, which the snapshot says so
+    // the reviewer knows which of the two they are looking at.
+    if (command === undefined) return true;
+
+    this.#safeTransition(agentId, 'REVALIDATING');
+    this.#emit({ type: 'agent.validated', agentId, command, phase: 'start' });
+
+    const startedAt = Date.now();
+    const result = await runShell(ws.root, command, this.#opts.config.workspace.setupTimeoutMs);
+    const durationMs = Date.now() - startedAt;
+
+    if (result.code === 0 && !result.timedOut) {
+      this.#emit({
+        type: 'agent.validated',
+        agentId,
+        command,
+        phase: 'ok',
+        detail: `passed in ${Math.round(durationMs / 1000)}s`,
+        durationMs,
+      });
+      this.#attempts.delete(agentId);
+      return true;
+    }
+
+    const detail = result.timedOut
+      ? `timed out after ${Math.round(durationMs / 1000)}s`
+      : tail(result.stderr || result.stdout, 2000);
+    this.#emit({ type: 'agent.validated', agentId, command, phase: 'failed', detail, durationMs });
+
+    const attempt = (this.#attempts.get(agentId) ?? 0) + 1;
+    this.#attempts.set(agentId, attempt);
+    const session = this.#sessions.get(agentId);
+
+    if (attempt <= MAX_VALIDATION_RETRIES && session) {
+      try {
+        await session.send(
+          `\`${command}\` does not pass in this workspace. This is the project's own check and ` +
+            `it was run for you after your turn, so the result below is what it actually did, ` +
+            `not a prediction. Fix the cause and stop when it passes.\n\n${detail}`,
+        );
+        this.#safeTransition(agentId, 'RUNNING', `validation failed (attempt ${attempt})`);
+        return false;
+      } catch (err) {
+        this.#logger.warn('could not hand the validation failure back', {
+          agentId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // Out of attempts, or no session left to tell. The work stays visible and
+    // reviewable — it just does not get to call itself ready. A person can
+    // still force it through with `pied diff` and an explicit publish request.
+    this.#safeTransition(agentId, 'READY_FOR_REVIEW', 'validation failed');
+    return false;
   }
 
   async #onOrchestratorComplete(agentId: string, structuredOutput: unknown): Promise<void> {
@@ -739,19 +1081,121 @@ export class Engine {
     await this.#requireSession(agentId).interrupt();
   }
 
+  /**
+   * Stop an agent without giving anything back.
+   *
+   * The session is closed, so nothing is spending tokens or waiting on a prompt
+   * nobody is going to answer; the workspace lease is kept, so the work is
+   * exactly where it was. Refused outright when the provider cannot resume —
+   * closing a session that can never be re-attached is a discard wearing a
+   * friendlier name, and the user would only find out on the way back.
+   */
+  async park(agentId: string): Promise<void> {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent) throw new EngineError('agent.unknown', `no agent ${agentId}`);
+
+    const adapter = this.#registry.provider(agent.spec.provider);
+    if (adapter?.capabilities.resume !== true) {
+      throw new EngineError(
+        'agent.noResume',
+        `${agent.spec.provider} cannot resume a session, so ${agentId} could not be brought back`,
+        'Use `pied interrupt` to stop the current turn and keep the session, or `pied discard` to give the workspace back.',
+      );
+    }
+    if (agent.providerSessionId === undefined) {
+      throw new EngineError(
+        'agent.noSessionId',
+        `agent ${agentId} has not reported a provider session id yet`,
+        'Parking it now would leave nothing to re-attach to. Wait for it to start, or discard it.',
+      );
+    }
+
+    const session = this.#sessions.get(agentId);
+    if (session) {
+      // Interrupt first: closing mid-turn is how a provider ends up with a
+      // half-written tool call in the session it will later be asked to resume.
+      await session.interrupt().catch(() => undefined);
+      await session.close().catch(() => undefined);
+      this.#sessions.delete(agentId);
+    }
+    this.#transition(agentId, 'PARKED', 'parked by the user');
+  }
+
+  /**
+   * Pick a parked agent back up.
+   *
+   * The task text is deliberately not the original one. Re-sending it would
+   * read as "start over" to a session that has already done half of it, and the
+   * one thing the agent cannot know on its own is that time passed and its own
+   * last turn was cut short.
+   */
+  async resume(agentId: string): Promise<void> {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent) throw new EngineError('agent.unknown', `no agent ${agentId}`);
+    if (agent.state !== 'PARKED') {
+      throw new EngineError(
+        'agent.notParked',
+        `agent ${agentId} is ${agent.state}, not PARKED`,
+        'Only a parked agent can be resumed.',
+      );
+    }
+
+    // RUNNING *before* the re-attach, not after. `#reattach` starts the pump,
+    // and a session that asks something immediately would try
+    // PARKED -> BLOCKED_ON_USER — illegal, swallowed as a debug line, and then
+    // overwritten by a RUNNING that arrives late. The agent would sit in RUNNING
+    // holding a request it never advertised. Going the other way costs nothing:
+    // a failed re-attach reports ORPHANED, and RUNNING -> ORPHANED is legal.
+    this.#transition(agentId, 'RUNNING', 'resumed by the user');
+    await this.#reattach(
+      agent,
+      'resume failed: provider cannot resume',
+      'this agent was parked before the request was decided',
+      RESUME_TASK,
+    );
+  }
+
   async discard(agentId: string): Promise<void> {
     const session = this.#sessions.get(agentId);
     if (session) {
       await session.close().catch(() => undefined);
       this.#sessions.delete(agentId);
     }
-    const ws = this.#workspaces.get(agentId);
+    const ws = await this.#workspaceFor(agentId);
     if (ws && this.#vcs) {
       await this.#vcs.provider.release(ws, 'discarded');
       this.#emit({ type: 'workspace.released', agentId, workspaceId: ws.id, reason: 'discarded' });
       this.#workspaces.delete(agentId);
     }
     this.#safeTransition(agentId, 'DISCARDED');
+  }
+
+  /**
+   * The workspace an agent holds, whether or not this process provisioned it.
+   *
+   * `#workspaces` is filled in by the dispatch path and emptied by a restart,
+   * while the lease itself is durable — the projection carries `workspaceRoot`
+   * from the log. Reading only the map made the two disagree after a restart,
+   * and the visible consequence was `discard` finding nothing to release: it
+   * reported success, transitioned to DISCARDED, and left the worktree on disk
+   * with no agent left to attribute it to. Parking makes park → restart →
+   * discard an ordinary sequence rather than an exotic one, which is why this
+   * is fixed here.
+   *
+   * `acquire` is keyed by task id and returns the workspace it already
+   * provisioned for that task, so this re-takes the same lease rather than
+   * opening a second one.
+   */
+  async #workspaceFor(agentId: string): Promise<Workspace | undefined> {
+    const cached = this.#workspaces.get(agentId);
+    if (cached) return cached;
+
+    const agent = this.#world.agents.get(agentId);
+    if (!agent || agent.workspaceRoot === undefined || !this.#vcs) return undefined;
+
+    const ws = await this.#vcs.provider.acquire(agent.spec.taskId);
+    this.#workspaces.set(agentId, ws);
+    return ws;
   }
 
   #requireSession(agentId: string): AgentSession {
@@ -773,7 +1217,7 @@ export class Engine {
   // ----------------------------------------------------------------- publish
 
   async requestPublish(agentId: string): Promise<void> {
-    const ws = this.#workspaces.get(agentId);
+    const ws = await this.#workspaceFor(agentId);
     if (!ws || !this.#vcs) throw new EngineError('workspace.missing', `agent ${agentId} has no workspace`);
     const changed = await this.#vcs.provider.changedFiles(ws);
     this.#emit({ type: 'publish.requested', agentId, changedFiles: [...changed] });
@@ -799,7 +1243,7 @@ export class Engine {
         `agent ${agentId} is ${agent.state}, expected AWAITING_APPROVAL`,
       );
     }
-    const ws = this.#workspaces.get(agentId);
+    const ws = await this.#workspaceFor(agentId);
     if (!ws || !this.#vcs) throw new EngineError('workspace.missing', `agent ${agentId} has no workspace`);
 
     this.#emit({ type: 'publish.approved', agentId, origin });
@@ -860,7 +1304,7 @@ export class Engine {
    * still proves nothing about whether the change works against the new tree.
    */
   async #rebase(agentId: string): Promise<void> {
-    const ws = this.#workspaces.get(agentId);
+    const ws = await this.#workspaceFor(agentId);
     const agent = this.#world.agents.get(agentId);
     if (!ws || !agent || !this.#vcs) return;
 
@@ -925,7 +1369,7 @@ export class Engine {
   }
 
   async diff(agentId: string, file?: string): Promise<string> {
-    const ws = this.#workspaces.get(agentId);
+    const ws = await this.#workspaceFor(agentId);
     if (!ws || !this.#vcs) {
       throw new EngineError(
         'workspace.missing',

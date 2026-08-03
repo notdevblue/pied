@@ -50,6 +50,21 @@ export class CommandBus {
     return (await this.#run(command, origin)) as CommandResults[C['type']];
   }
 
+  /**
+   * For a caller holding a `Command` it built at runtime rather than wrote out.
+   *
+   * `execute` is generic so a call site that names its command gets the matching
+   * result type back. Handed the whole union instead, TypeScript distributes
+   * `CommandResults[C['type']]` across every member — which is fine at two
+   * dozen commands and stopped being fine the moment the MCP surface put that
+   * inference inside an SDK callback already generic over a Zod shape
+   * (TS2589). The surfaces that dispatch by table want `unknown` back anyway:
+   * they serialise it.
+   */
+  executeDynamic(command: Command, origin: Origin): Promise<unknown> {
+    return this.execute(command, origin);
+  }
+
   async #run(command: Command, origin: Origin): Promise<unknown> {
     const engine = this.#engine;
     switch (command.type) {
@@ -77,6 +92,12 @@ export class CommandBus {
         return { ok: true } as const;
       case 'agent.interrupt':
         await engine.interrupt(command.agentId);
+        return { ok: true } as const;
+      case 'agent.park':
+        await engine.park(command.agentId);
+        return { ok: true } as const;
+      case 'agent.resume':
+        await engine.resume(command.agentId);
         return { ok: true } as const;
       case 'agent.discard':
         await engine.discard(command.agentId);

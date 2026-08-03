@@ -89,6 +89,82 @@ packages/
 
 ## Things that look wrong and are not
 
+- **`provider-codex` says `guard: 'none'` and means it — nothing stops a
+  worker on it from pushing.** `codex exec` has no pre-execution approval hook,
+  only `--sandbox`, which is a filesystem policy; whether it blocks network
+  egress is unmeasured. The adapter used to emit `guardDenied` from the
+  notification that a command had *started*, which every surface renders as
+  `blocked: <command>` — so a push that succeeded was reported as blocked. It
+  now says what actually happened, and `probe()` warns before a dispatch rather
+  than after. Prefer `guard: 'native'` for work you have not read.
+- **Everything codex is spawned through `run.ts`, never as `'codex'`.** On
+  Windows the thing on PATH is a `.cmd` shim and Node will not run one — the
+  same wall `install.ts` hit with npm. Every call site failed differently and
+  none of them said so: `probe()` reported a working CLI as "not on PATH", the
+  auth check reported unknown, the protocol drift test skipped itself green,
+  and the provider could not start at all. Arguments go through as an array,
+  because a worker's task is one of them.
+- **The core runs `validateCommand`; the agent's report is not the check.**
+  It used to be a sentence in the worker's prompt and nothing more, so
+  `--validate` read like a gate and behaved like a suggestion — a worker ran
+  `npm run typecheck && npm test`, watched it fail, wrote a completion summary,
+  and published a package that does not compile. `Engine.#validate` runs it in
+  the workspace, and nothing reaches AWAITING_APPROVAL without it. A failure
+  goes back to the agent, twice, because the agent is what can fix it and each
+  attempt is a whole turn; after that the work stays reviewable but cannot call
+  itself ready. Validation happens *before* READY_FOR_REVIEW rather than after,
+  or a UI says "ready" for as long as the build takes to fail. A task with no
+  command is `unverified`, which is a third thing from passed and failed, and
+  both the publish card and the web panel say which of the three it is.
+- **The screener is a model deciding a permission, and the rules still bound
+  it.** `agent.screen.enabled` lets a model answer the requests `applyRules`
+  returns as `undecided` — never a chained, quoted or redirected command, never
+  one the publish guard denied, never one named in `alwaysAsk`. So the sentence
+  that was true before it existed is still true: *no chained command is ever run
+  without a person.* Widening it to judge `cd x && y` would make a model the sole
+  decider for exactly the shape an injected worker would reach for, and would
+  trade away the only claim here checkable by reading a regex. Every exit that
+  is not an explicit `allow` — timeout, crash, no provider, prose instead of a
+  verdict — is an `ask`, so being wrong costs a prompt and not a command. Off by
+  default, warned about by `doctor`, and each decision is in the log with the
+  reason it gave.
+- **`agent.alwaysAsk` beats `agent.autoAllow`, and nothing may reverse that.**
+  Narrowing wins over widening, which is the only reason `autoAllow: ["*"]` is
+  a sensible thing to write: let the ordinary work through, name the shapes
+  worth stopping for. The order lives in one function returning one verdict
+  (`applyRules`) rather than in helpers a caller could run out of sequence —
+  an earlier shape hid the publish-guard check *inside* the allow-list match,
+  so any second caller that skipped the allow list would have skipped the guard
+  with it.
+- **`agent.autoAllow` satisfies a `humanGate: true` command from config, and
+  invariant 2 still holds.** That invariant is about granting an *origin* a gate
+  it does not have — no flag lets MCP approve a publish, and none exists. This
+  is the operator pre-committing their own decision about their own machine, and
+  it is pre-committed in public: the request is logged, and the response is
+  logged with `origin: 'system'` and the pattern that fired. `autoallow.ts`
+  refuses anything but `Bash`, refuses any command containing shell syntax, and
+  runs the layer-2 guard first — so no pattern, however broad, reaches a publish
+  verb. `pied doctor` prints the list verbatim whenever it is not empty.
+- **`workerTask` tells the agent about its own environment, and that is not
+  prompt bloat.** Workers hedge — `cd "<workspace>" && …` and a trailing
+  `2>&1` — because they cannot see that the cwd is already the workspace or that
+  the Bash tool already returns stderr. Both hedges make a command chained or
+  redirected, which `agent.autoAllow` never accepts, so between them they kept a
+  standing permission from firing once across a real run. Fixing it here rather
+  than in the guard is deliberate: rule 2 in `autoallow.ts` is what makes the
+  feature safe, and `npm run build > ~/.ssh/authorized_keys` is what relaxing it
+  would cost. The same note rides on a resume, because a resumed session is a
+  new session and hedges identically.
+- **`PARKED` is a separate state from `ORPHANED`** even though both mean "no
+  live session, workspace still leased". ORPHANED says the session died and
+  nobody chose that; reusing it for a deliberate stop would make the log claim
+  an accident. `Engine.park` refuses when the provider cannot resume, because a
+  parked agent that can never re-attach is a discard wearing a friendlier name.
+- **`#workspaces` is a cache and the projection is the record.** Reading only
+  the map made a restarted daemon unable to find a lease it still held, so
+  `discard` reported success and left the worktree behind. `#workspaceFor`
+  re-acquires by task id — `WorkspaceProvider.acquire` is re-entrant for exactly
+  this reason.
 - **`engine.ts` never re-validates transitions on replay.** Validation happens
   once, at write time. Re-checking during replay would make an old log
   un-replayable the day a rule changes.
@@ -210,6 +286,16 @@ packages/
   `/agents`. Four agents at once stay legible because most of what they do is
   not worth a line. Gate cards come from the snapshot and never from history,
   so an answered question leaves no dead card with live keys on it.
+- **A gate card is pinned under its own divider, not scrolled with the feed.**
+  Inline, the one thing on screen that needed a decision looked exactly like
+  everything the agents happened to say, and scrolled off as they said more.
+  Only the selected card is drawn — pinning four would eat the conversation to
+  show a queue the divider already counts — and it is drawn *unselected*,
+  because nothing sits beside it to be distinguished from. Its keys moved to
+  the footer: the card is clipped with a `…` on a short terminal, and a key
+  hint that might not be on screen is worse than no hint. The footer also stops
+  offering `⏎ decide` the moment there is text to send, since that is what the
+  key would actually do.
 - **The TUI never emits `dimColor`.** That is SGR 2 (faint), which many
   terminals draw at about half the foreground, and it was on every meta line,
   hint and notice — text a person has to read. Anything that must be read is
@@ -325,6 +411,7 @@ Rules:
 ./pied project list [--json]           every project this machine knows, and its port
 ./pied project forget [dir]            drop one; its event log stays where it is
 ./pied daemon [--port N]               foreground; other commands auto-start it
+./pied mcp                             MCP server on stdio (for AI clients)
 ./pied tui                             the dashboard in this terminal
 ./pied open                            browser
 ./pied status [--json]
@@ -337,6 +424,8 @@ Rules:
 ./pied diff <agentId> [file]
 ./pied approve <agentId>               approves the publish
 ./pied confirm|reject <approvalId>     decides an extension's outbound action
+./pied park <agentId>                   stop it, keep the workspace, resume later
+./pied resume <agentId>                 pick a parked agent back up
 ./pied discard <agentId>
 ```
 
@@ -372,15 +461,29 @@ one and approving it dispatches the agents that do the work.
 
 ## Current scope
 
-Phase 2 is done: the orchestrator, the conflict/rebase path and the Perforce
-workspace pool are all in. One provider (`claude`), two VCS plugins (`git`,
-`p4`), one extension (`ext-gitlab`), no MCP surface yet. Three surfaces: web,
-CLI, and the TUI, which spans projects.
+Phase 3 is done: the MCP surface is in. Four surfaces: web, CLI, TUI (which
+spans projects), and MCP (stdio, for AI clients like Claude Desktop). One
+provider (`claude`), two VCS plugins (`git`, `p4`), one extension (`ext-gitlab`).
+
+The MCP surface (`packages/mcp`, launched by `pied mcp`) exposes Pied over the
+Model Context Protocol on stdio. It marshals Commands and calls CommandBus.execute
+with origin 'mcp' — no behaviour lives in the surface itself, exactly like the CLI.
+The hard invariants:
+
+- No tool exists for `plan.approve`, `publish.approve`, `approval.resolve`, or
+  any permission decision. `COMMAND_POLICY` refuses them, but the point is the
+  tool is not even registered — an external AI never sees an approval affordance.
+- The MCP tool set is a strict subset of what the CLI can do.
+- `agent.dispatch` from MCP is gated by config `mcp.allowDirectDispatch` (default
+  off). MCP proposes plans; humans approve them.
 
 Verified by execution, not just compilation:
 
 - `engine.integration.test.ts` and `orchestrator.test.ts` cover the engine,
   the orchestrator, and the rebase path with a scripted fake provider.
+- `mcp-surface.test.ts` asserts both invariants: no approval-shaped tool is
+  registered, and no agent can reach PROVISIONING through MCP without a
+  `plan.approve` event from web or cli in the log.
 - The `claude` adapter has been run against real Claude Code sessions: a
   question round trip, a blocked `git push`, an approved publish that reached
   the remote, and a real orchestrator run that read the project, split two bugs
@@ -407,8 +510,7 @@ So the two halves are deliberate and not symmetrical:
 
 The PreToolUse guard runs under every permission mode regardless.
 
-Not built yet: the MCP server, `provider-codex`, both `provider-ollama`
-variants, the Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/
-`validate`. The contracts they need already exist in `plugin-api` and
-`COMMAND_POLICY`; do not invent parallel ones. `plans/` holds them as
-`pied propose --file` inputs.
+Not built yet: `provider-codex`, both `provider-ollama` variants, the
+Sentry/URL-fetch/Slack extensions, and `plugin scaffold`/`validate`. The
+contracts they need already exist in `plugin-api` and `COMMAND_POLICY`; do not
+invent parallel ones. `plans/` holds them as `pied propose --file` inputs.

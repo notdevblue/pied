@@ -1,0 +1,17 @@
+{
+  "name": "@pied/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc --build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@pied/core": "0.1.0",
+    "@pied/shared": "0.1.0",
+    "zod": "^3.25.0"
+  }
+}

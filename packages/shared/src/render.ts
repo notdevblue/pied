@@ -44,11 +44,26 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
       return { category: 'ask', text: `? ${e.question}` };
     case 'agent.approvalRequested':
       return { category: 'ask', text: `? permission: ${e.tool}` };
-    case 'agent.responded':
-      return {
-        category: 'answer',
-        text: `you: ${e.response.type === 'answer' ? e.response.text : e.response.type}`,
-      };
+    case 'agent.responded': {
+      const what = e.response.type === 'answer' ? e.response.text : e.response.type;
+      // "you:" has to be true. The engine answers on its own in two cases — a
+      // standing permission fired, or a dying session had its questions
+      // withdrawn — and labelling either as the user's decision would make the
+      // one place you go to ask "what did my allow list let through" say the
+      // wrong thing.
+      if (e.origin === 'system') {
+        return {
+          category: 'answer',
+          text:
+            e.autoAllowPattern !== undefined
+              ? `auto: ${what} — matched autoAllow "${e.autoAllowPattern}"`
+              : e.screenReason !== undefined
+                ? `auto: ${what} — screened: ${e.screenReason}`
+                : `auto: ${what}${e.response.type === 'deny' && e.response.message ? ` — ${e.response.message}` : ''}`,
+        };
+      }
+      return { category: 'answer', text: `you: ${what}` };
+    }
     case 'agent.state':
       return { category: 'state', text: `${e.from} → ${e.to}${e.reason ? ` (${e.reason})` : ''}` };
     case 'guard.denied':
@@ -63,6 +78,18 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
       return { category: e.ok ? 'state' : 'error', text: e.detail };
     case 'workspace.acquired':
       return { category: 'state', text: `workspace ${e.root}` };
+    case 'agent.validated':
+      // The core running the project's own check, not the agent reporting on
+      // itself. Worth its own line for exactly that reason.
+      switch (e.phase) {
+        case 'start':
+          return { category: 'tool', text: `→ verifying: ${e.command}` };
+        case 'ok':
+          return { category: 'state', text: `${e.command} ${e.detail ?? 'passed'}` };
+        case 'failed':
+          return { category: 'error', text: `${e.command} failed — ${e.detail ?? ''}` };
+      }
+      return null;
     case 'workspace.setup':
       // Without this a dispatch that spends minutes on `npm ci` looks hung.
       switch (e.phase) {

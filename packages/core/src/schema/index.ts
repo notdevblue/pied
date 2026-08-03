@@ -60,6 +60,43 @@ const CONFIG_SCHEMA = {
         },
       },
     },
+    agent: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        autoAllow: {
+          type: 'array',
+          items: { type: 'string' },
+          default: [],
+          description:
+            'Bash commands that may run without stopping for a person. Globs (* ?), anchored, matched against the whole command. A chained, quoted or redirected command is never eligible, and the publish guard still decides first. Empty by default; pied doctor prints the list when it is not.',
+        },
+        alwaysAsk: {
+          type: 'array',
+          items: { type: 'string' },
+          default: [],
+          description:
+            'Commands that must reach a person even when autoAllow matches. Beats autoAllow and the screener, unconditionally — which is what makes a wide autoAllow a sensible thing to write.',
+        },
+        screen: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            enabled: {
+              type: 'boolean',
+              default: false,
+              description:
+                'Let a model decide the Bash commands the rules left undecided. It can never reach a chained command, a guard-denied one, or anything in alwaysAsk. Off by default; pied doctor warns when on.',
+            },
+            model: {
+              type: 'string',
+              description:
+                'Model for the screener. Usually smaller than a worker model — it reads one line. Unset means the provider default.',
+            },
+          },
+        },
+      },
+    },
     workspace: {
       type: 'object',
       additionalProperties: false,

@@ -27,6 +27,20 @@ export type AgentState =
   | 'REVALIDATING'
   | 'ORPHANED'
   /**
+   * Stopped on purpose, with its workspace lease held and its work intact.
+   *
+   * Distinct from ORPHANED even though both mean "no live session, lease still
+   * held": ORPHANED says the session died and nobody chose that. Reusing it
+   * here would make the log claim an accident happened. Distinct from
+   * DISCARDED because nothing was given back, and from an interrupt, which
+   * stops a turn and leaves the session running.
+   *
+   * Only a provider that can resume may be parked — `Engine.park` refuses
+   * otherwise. Closing a session that cannot be re-attached would make a "come
+   * back later" button into a one-way trip to ORPHANED.
+   */
+  | 'PARKED'
+  /**
    * Finished with nothing to publish. Two things land here: the orchestrator,
    * which has no workspace at all, and a worker whose turn produced no file
    * changes. Both used to sit in READY_FOR_REVIEW forever, which read as "still
@@ -48,6 +62,7 @@ export const AGENT_STATES: readonly AgentState[] = [
   'NEEDS_REBASE',
   'REVALIDATING',
   'ORPHANED',
+  'PARKED',
   'COMPLETED',
   'DISCARDED',
   'FAILED',
@@ -67,7 +82,12 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   RUNNING: [
     'BLOCKED_ON_USER',
     'READY_FOR_REVIEW',
+    // A finished turn goes here first when the task named a `validateCommand`.
+    // Reaching READY_FOR_REVIEW before the check ran would let a UI say "ready"
+    // about work whose own build has not been tried yet.
+    'REVALIDATING',
     'ORPHANED',
+    'PARKED',
     'COMPLETED',
     'FAILED',
     'DISCARDED',
@@ -76,12 +96,17 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
     'RUNNING',
     'READY_FOR_REVIEW',
     'ORPHANED',
+    'PARKED',
     'COMPLETED',
     'FAILED',
     'DISCARDED',
   ],
   READY_FOR_REVIEW: [
     'AWAITING_APPROVAL',
+    // The core runs `validateCommand` from here before anything reaches review.
+    // Same activity the rebase path uses this state for — proving the change
+    // still holds — so it is the same state rather than a new one.
+    'REVALIDATING',
     'RUNNING',
     'NEEDS_REBASE',
     'COMPLETED',
@@ -92,7 +117,19 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   PUBLISHING: ['PUBLISHED', 'NEEDS_REBASE', 'FAILED'],
   PUBLISHED: [],
   NEEDS_REBASE: ['REVALIDATING', 'BLOCKED_ON_USER', 'DISCARDED', 'FAILED'],
-  REVALIDATING: ['READY_FOR_REVIEW', 'BLOCKED_ON_USER', 'ORPHANED', 'FAILED', 'DISCARDED'],
+  // Back to RUNNING when the core hands a failing check to the agent to fix.
+  REVALIDATING: [
+    'READY_FOR_REVIEW',
+    'RUNNING',
+    'BLOCKED_ON_USER',
+    'ORPHANED',
+    'PARKED',
+    'FAILED',
+    'DISCARDED',
+  ],
+  // Resuming re-attaches to the provider session; failing that is the same
+  // situation a daemon restart produces, so it lands in the same place.
+  PARKED: ['RUNNING', 'ORPHANED', 'DISCARDED'],
   // An orphan can be revived by re-attaching a fresh agent, or thrown away.
   // It can never jump straight to publishing — its work has to be re-reviewed.
   ORPHANED: ['RUNNING', 'READY_FOR_REVIEW', 'DISCARDED'],
@@ -100,6 +137,17 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   DISCARDED: [],
   FAILED: ['DISCARDED'],
 };
+
+/**
+ * States a surface may offer "park" from.
+ *
+ * Narrower than `ALLOWED_TRANSITIONS[…]` includes PARKED, and deliberately so:
+ * the transition table says what the engine will accept, this says what is
+ * worth putting a button on. Shared rather than duplicated per surface — the
+ * browser and the terminal drive one daemon, and a button that exists in one
+ * and not the other is how an observer becomes a different product.
+ */
+export const PARKABLE: readonly AgentState[] = ['RUNNING', 'BLOCKED_ON_USER', 'REVALIDATING'];
 
 export function canTransition(from: AgentState, to: AgentState): boolean {
   return ALLOWED_TRANSITIONS[from].includes(to);

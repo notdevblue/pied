@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { DoctorReport } from '@pied/plugin-api';
 import type { AgentSnapshot, CommandResults, DomainEvent, StoredEvent } from '@pied/shared';
-import { agentLabel, renderEvent } from '@pied/shared';
+import { PARKABLE, agentLabel, renderEvent } from '@pied/shared';
 
 export type PluginRow = CommandResults['plugin.list']['plugins'][number];
 
@@ -78,6 +78,8 @@ export function AgentTab({
   onApprove,
   onDiff,
   onDiscard,
+  onPark,
+  onResume,
 }: {
   agent: AgentSnapshot;
   events: readonly StoredEvent<DomainEvent>[];
@@ -86,6 +88,8 @@ export function AgentTab({
   onApprove: () => void;
   onDiff: () => void;
   onDiscard: () => void;
+  onPark: () => void;
+  onResume: () => void;
 }) {
   return (
     <section className="agent">
@@ -98,6 +102,19 @@ export function AgentTab({
           </p>
         </div>
         <div className="agent-actions">
+          {/* Park and resume are here because the browser and the TUI are the
+              same daemon: parking in one and being unable to pick it back up in
+              the other would make the observer a different product. */}
+          {PARKABLE.includes(agent.state) && (
+            <button className="ghost" onClick={onPark}>
+              park
+            </button>
+          )}
+          {agent.state === 'PARKED' && (
+            <button className="ghost" onClick={onResume}>
+              resume
+            </button>
+          )}
           {agent.state !== 'PUBLISHED' && agent.state !== 'DISCARDED' && (
             <button className="ghost" onClick={onDiscard}>
               discard
@@ -228,6 +245,16 @@ export function ApprovalPanel({
   return (
     <div className="approval">
       <p className="prompt-q">Ready to publish — {agent.changedFiles.length} file(s) changed</p>
+      {/* Approving is the one irreversible thing on this page. "the project's
+          own build passes" and "nobody ever tried" must not look the same at
+          the moment it is clicked. */}
+      <p className={agent.validation === undefined ? 'muted' : agent.validation.ok ? 'ok' : 'bad'}>
+        {agent.validation === undefined
+          ? 'Unverified — this task named no check to run.'
+          : agent.validation.ok
+            ? `Verified — ${agent.validation.command} passed.`
+            : `Did not pass — ${agent.validation.command}.`}
+      </p>
       <ul className="files">
         {agent.changedFiles.map((f) => (
           <li key={f}>{f}</li>

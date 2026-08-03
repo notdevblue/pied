@@ -73,7 +73,15 @@ const snapshots: Record<string, StatusSnapshot> = {
         spec: spec('t-pub', 'add a regression test'),
         kind: 'worker',
         state: 'AWAITING_APPROVAL',
-        changedFiles: ['src/auth/redirect.ts'],
+        // Enough files to overrun a short terminal: the pinned card has to
+        // clip rather than push the input off the bottom.
+        changedFiles: [
+          'src/auth/redirect.ts',
+          'src/auth/session.ts',
+          'src/auth/token.ts',
+          'test/auth/redirect.test.ts',
+          'docs/auth.md',
+        ],
         pending: [],
       },
     ],
@@ -186,7 +194,9 @@ describe('opening it', () => {
     const frame = plain(r);
     expect(frame).toContain('fix the redirect and add a test');
     expect(frame).toContain('what needs doing?');
-    expect(frame).toContain('⏎ send');
+    // A card is up, so enter decides it; the footer says so rather than
+    // offering `⏎ send`, which is not what the key does right now.
+    expect(frame).toContain('⏎ decide');
   });
 });
 
@@ -231,13 +241,40 @@ describe('the conversation', () => {
 });
 
 describe('the gate cards', () => {
-  it('prints its keys on the selected card and nowhere else', async () => {
+  /**
+   * The card is pinned under its own divider, out of the conversation.
+   *
+   * Inline, the one thing on screen that needed a decision looked exactly like
+   * everything the agents happened to say, and scrolled off as they said more.
+   * Its keys live in the footer now: the card can be clipped on a short
+   * terminal, and a key hint that might not be drawn is worse than none.
+   */
+  it('pins the live card away from the conversation, with its keys in the footer', async () => {
     const r = await open();
     await press(r, ENTER);
     const frame = plain(r);
-    expect(frame).toContain('⏎ answer this');
-    // Exactly one card is armed, so exactly one key line is on screen.
-    expect(frame.match(/⏎ /g)?.length).toBe(2); // the card's, and the footer's
+    expect(frame).toContain('needs you');
+    expect(frame).toContain('Which name?');
+    // One place to look for what enter does, not two that can disagree.
+    expect(frame.match(/⏎ /g)?.length).toBe(1);
+    expect(frame).toContain('⏎ decide');
+  });
+
+  /**
+   * The footer has to describe the key, not the usual case.
+   *
+   * With text typed, enter sends — the card is still there but is no longer
+   * what enter reaches, and a footer still promising `⏎ decide` would be
+   * telling the user the wrong thing at the moment they act on it.
+   */
+  it('stops offering the card once there is something to send', async () => {
+    const r = await open();
+    await press(r, ENTER);
+    await type(r, 'one more thing');
+    const frame = plain(r);
+    expect(frame).toContain('needs you');
+    expect(frame).not.toContain('⏎ decide');
+    expect(frame).toContain('⏎ send');
   });
 
   it('answers the question the card belongs to', async () => {
@@ -264,6 +301,7 @@ describe('the gate cards', () => {
     const calls: { dir: string; command: Command }[] = [];
     const r = await open(calls);
     await press(r, ENTER);
+
     // Card 1 is the question; enter there opens an answer, it does not publish.
     await press(r, ENTER);
     expect(calls.some((c) => c.command.type === 'publish.approve')).toBe(false);
@@ -412,6 +450,7 @@ describe('the frame', () => {
     [100, 40],
     [68, 26],
     [50, 16],
+    [46, 12],
   ])('fits the terminal exactly at %ix%i', async (cols, rows) => {
     const r = await open();
     resize(r, cols, rows);

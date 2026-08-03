@@ -105,6 +105,9 @@ describe('engine end to end', () => {
     else process.env['PIED_HOME'] = savedHome;
     if (savedScript === undefined) delete process.env['PIED_FAKE_SCRIPT'];
     else process.env['PIED_FAKE_SCRIPT'] = savedScript;
+    delete process.env['PIED_FAKE_RESUME'];
+    delete process.env['PIED_FAKE_SCRIPT_RESUME'];
+    delete process.env['PIED_FAKE_SCREEN'];
     // Windows keeps a directory locked for a moment after a process that had it
     // as its cwd exits — workspace.setup spawns one. Retry rather than fail the
     // test on cleanup.
@@ -246,9 +249,12 @@ describe('engine end to end', () => {
 
     const rt = await boot();
     const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    // The settled state, not READY_FOR_REVIEW: that one is passed through on
+    // the way to review, and this poll only ever caught it because an async git
+    // call happened to sit in the middle. Waiting on a window is not waiting.
     await waitFor(
       () => rt.engine.status(),
-      (s) => agentOf(s, agentId).state === 'READY_FOR_REVIEW',
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
       'the agent to finish',
     );
 
@@ -302,6 +308,403 @@ describe('engine end to end', () => {
     const again = await vcs!.provider.acquire('warm-slot');
     expect(again.fresh).toBe(false);
     await vcs!.provider.release(again, 'discarded');
+  });
+
+
+  /**
+   * Park, restart, resume, discard — the sequence the feature exists for.
+   *
+   * The restart in the middle is not incidental. Parking is what makes "stop
+   * now, come back tomorrow" ordinary, and tomorrow the daemon has been up and
+   * down; a parked agent that a restart quietly revived or quietly orphaned
+   * would be a worse promise than no park button at all.
+   *
+   * The discard at the end covers what park turns from exotic into routine: a
+   * process that never provisioned this workspace still has to be able to give
+   * it back. The in-memory map is empty after a restart, so releasing the lease
+   * depends on the projection being the record and `acquire` being re-entrant.
+   */
+  it('parks an agent, survives a restart parked, resumes, and can still give the lease back', async () => {
+    process.env['PIED_FAKE_RESUME'] = '1';
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-park' },
+      { kind: 'ask', question: 'keep going?' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const asked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the agent to ask something',
+    );
+    const root = agentOf(asked, agentId).workspaceRoot!;
+
+    await rt.bus.execute({ type: 'agent.park', agentId }, 'cli');
+    const parked = agentOf(await rt.engine.status(), agentId);
+    expect(parked.state).toBe('PARKED');
+    // The lease is kept — that is the whole difference from a discard.
+    expect(existsSync(root)).toBe(true);
+    // And the question is withdrawn: its requestId died with the session, so
+    // offering it would hand back a prompt that resolves nothing.
+    expect(parked.pending).toHaveLength(0);
+
+    // --- a restart must not undo the decision ---------------------------
+    await rt.dispose();
+    runtime = undefined;
+    const rt2 = await boot();
+    expect(agentOf(await rt2.engine.status(), agentId).state).toBe('PARKED');
+
+    await rt2.bus.execute({ type: 'agent.resume', agentId }, 'cli');
+    const back = await waitFor(
+      () => rt2.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the resumed agent to finish its turn',
+    );
+    expect(agentOf(back, agentId).changedFiles).toContain('resumed.txt');
+
+    // The resumed session is told it was paused, not handed its task again —
+    // re-sending the original would read as "start over".
+    const resumedText = [...rt2.log.read(0)]
+      .filter((e) => e.event.type === 'agent.output')
+      .map((e) => (e.event as { text: string }).text)
+      .join('\n');
+    expect(resumedText).toContain('You were paused by the user');
+    expect(resumedText).not.toContain(`resumed: ${TASK.instruction}`);
+
+    // --- the lease comes back even though this process never took it ----
+    await rt2.bus.execute({ type: 'agent.discard', agentId }, 'cli');
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it('refuses to park a provider that cannot resume, instead of trapping the work', async () => {
+    // Without resume, PARKED has no way back: the only exits would be ORPHANED
+    // and DISCARDED, which is a discard wearing a friendlier name.
+    delete process.env['PIED_FAKE_RESUME'];
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-noresume' },
+      { kind: 'ask', question: 'anything?' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the agent to ask something',
+    );
+
+    await expect(rt.bus.execute({ type: 'agent.park', agentId }, 'cli')).rejects.toThrow(
+      /cannot resume/,
+    );
+    expect(agentOf(await rt.engine.status(), agentId).state).toBe('BLOCKED_ON_USER');
+  });
+
+  /**
+   * A standing permission, and the two things that must survive it.
+   *
+   * `autoallow.test.ts` pins the matching rules; this pins that the engine
+   * actually consults them, that the decision is recorded as the system's with
+   * the pattern that fired, and — the part worth an end-to-end test — that a
+   * command the guard denies still stops even when the pattern is broad.
+   */
+  it('runs an allow-listed command without a person, and still stops at the guard', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: ['npm run *', 'git *'] } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-auto' },
+      { kind: 'approve', command: 'npm run typecheck' },
+      { kind: 'approve', command: 'git push origin HEAD' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+
+    // The second prompt is the one nobody pre-approved, so this is also proof
+    // the first never stopped: the agent could not have reached it otherwise.
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the guard-denied command to reach a person',
+    );
+    const stuck = agentOf(blocked, agentId).pending[0]!;
+    expect(stuck.text).toContain('git push');
+    expect(agentOf(blocked, agentId).state).toBe('BLOCKED_ON_USER');
+
+    const responses = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'agent.responded')
+      .map((e) => e.event as { origin: string; autoAllowPattern?: string });
+    expect(responses).toHaveLength(1);
+    expect(responses[0]!.origin).toBe('system');
+    expect(responses[0]!.autoAllowPattern).toBe('npm run *');
+  });
+
+  /**
+   * `alwaysAsk` is what makes a wide allow list a sensible thing to write.
+   *
+   * The operator's model is "let the ordinary work through, stop for these" —
+   * so an exception that a broader pattern could out-vote would be worse than
+   * no exception at all. Pinned end to end rather than only in `autoallow.ts`
+   * because the ordering has to survive the engine reading config, not just the
+   * pure function.
+   */
+  it('stops for an alwaysAsk command even with the allow list wide open', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: ['*'], alwaysAsk: ['rm *'] } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-ask' },
+      { kind: 'approve', command: 'npm run build' },
+      { kind: 'approve', command: 'rm -rf build' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the excepted command to reach a person',
+    );
+    // Reaching the second command at all proves `*` let the first one through.
+    expect(agentOf(blocked, agentId).pending[0]!.text).toContain('rm -rf build');
+
+    const auto = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'agent.responded')
+      .map((e) => e.event as { autoAllowPattern?: string });
+    expect(auto).toHaveLength(1);
+    expect(auto[0]!.autoAllowPattern).toBe('*');
+  });
+
+  /**
+   * The screener answers what the rules left open, and can reach nothing else.
+   *
+   * Its safety is not its judgement — it is the boundary around it. So the
+   * screener here is rigged to approve everything, and the test is that the
+   * command the rules already refused reaches a person anyway. If the ordering
+   * in `applyRules` ever regresses, or a caller reaches the screener by a route
+   * that skips the guard, this is what fails.
+   */
+  it('screens only what the rules left undecided, and never what they refused', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({
+        agent: { autoAllow: [], alwaysAsk: ['rm *'], screen: { enabled: true } },
+      }),
+      'utf8',
+    );
+    // Rigged to say yes to anything it is shown.
+    process.env['PIED_FAKE_SCREEN'] = JSON.stringify({
+      verdict: 'allow',
+      reason: 'routine and reversible',
+    });
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-screen' },
+      // Matched by no pattern: the screener's to decide, and it says yes.
+      { kind: 'approve', command: 'codex exec --help' },
+      // Named in alwaysAsk. A screener must not be able to override that.
+      { kind: 'approve', command: 'rm -rf build' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the excepted command to reach a person',
+    );
+    // Reaching the second command proves the screener let the first through.
+    expect(agentOf(blocked, agentId).pending[0]!.text).toContain('rm -rf build');
+
+    const auto = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'agent.responded')
+      .map((e) => e.event as { screenReason?: string; autoAllowPattern?: string });
+    expect(auto).toHaveLength(1);
+    expect(auto[0]!.screenReason).toBe('routine and reversible');
+    expect(auto[0]!.autoAllowPattern).toBeUndefined();
+  });
+
+  it('sends a command to a person when the screener answers with nonsense', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: [], screen: { enabled: true } } }),
+      'utf8',
+    );
+    // The failure that matters is not a wrong judgement, it is no judgement: a
+    // model that ignores the schema must cost a prompt, not a command.
+    process.env['PIED_FAKE_SCREEN'] = JSON.stringify({ verdict: 'yes, looks fine' });
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-junk' },
+      { kind: 'approve', command: 'codex exec --help' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the unscreenable command to reach a person',
+    );
+    expect(agentOf(blocked, agentId).pending[0]!.text).toContain('codex exec --help');
+    expect([...rt.log.read(0)].filter((e) => e.event.type === 'agent.responded')).toHaveLength(0);
+  });
+
+  /**
+   * An auto-approval has to end where a human answer ends: RUNNING.
+   *
+   * `BLOCKED_ON_USER` was kept honest by two halves — the engine sets it when a
+   * request goes up, `respondTool` clears it when a person answers. Auto-allow
+   * is a third path that answers without going through `respondTool`, and it is
+   * invisible while the agent was RUNNING beforehand (`#transition` ignores
+   * from === to). A restart is where it shows: recovery deliberately leaves a
+   * recovered agent in BLOCKED_ON_USER, and a live run then spent minutes
+   * editing files and running tests while reporting itself as waiting on a
+   * person who had nothing to answer.
+   */
+  it('leaves an auto-approved agent running, even when it was recovered as blocked', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: ['npm run *'] } }),
+      'utf8',
+    );
+    process.env['PIED_FAKE_RESUME'] = '1';
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-blocked' },
+      { kind: 'ask', question: 'hold here' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'BLOCKED_ON_USER',
+      'the agent to block',
+    );
+
+    // A restart brings it back still BLOCKED_ON_USER, with the dead question
+    // withdrawn — that is the state nothing else clears.
+    await rt.dispose();
+    runtime = undefined;
+    process.env['PIED_FAKE_SCRIPT_RESUME'] = JSON.stringify([
+      { kind: 'approve', command: 'npm run typecheck' },
+      { kind: 'done' },
+    ]);
+    // No assertion on the state right after boot: recovery leaves it
+    // BLOCKED_ON_USER, but the resumed session can auto-approve and move on
+    // before the next line runs. The transition log below is the durable
+    // record, and it is what the claim is actually about.
+    const rt2 = await boot();
+    await waitFor(
+      () => rt2.engine.status(),
+      (s) => agentOf(s, agentId).state !== 'BLOCKED_ON_USER',
+      'the auto-approval to put it back to work',
+    );
+
+    // Asserting on the transition rather than on "not blocked any more": the
+    // end of the turn moves it too, so a bare state check would pass with the
+    // bug still in. Without the fix this reads BLOCKED_ON_USER -> READY_FOR_REVIEW,
+    // and the agent was never recorded as working at all.
+    const transitions = [...rt2.log.read(0)]
+      .filter((e) => e.event.type === 'agent.state')
+      .map((e) => e.event as { from: string; to: string });
+    expect(transitions).toContainEqual(
+      expect.objectContaining({ from: 'BLOCKED_ON_USER', to: 'RUNNING' }),
+    );
+    await rt2.bus.execute({ type: 'agent.discard', agentId }, 'cli');
+  });
+
+  /**
+   * The core runs `validateCommand`, because the agent's word is not a check.
+   *
+   * It used to be a sentence in the worker's prompt and nothing else, so
+   * `--validate` read like a gate and behaved like a suggestion. A real worker
+   * ran `npm run typecheck && npm test`, watched it fail, wrote a completion
+   * summary, and published a package that does not compile.
+   */
+  it('will not let work reach review when its validate command fails', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-val' },
+      { kind: 'write', path: 'greeting.txt', content: 'hello' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute(
+      { type: 'agent.dispatch', task: { ...TASK, validateCommand: 'exit 7' } },
+      'cli',
+    );
+
+    // Two handed-back attempts, then it stops trying: the fake writes the same
+    // file each turn and never fixes anything, which is the agent that cannot.
+    const settled = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'READY_FOR_REVIEW',
+      'the agent to stop short of review-ready',
+      30_000,
+    );
+    const agent = agentOf(settled, agentId);
+    expect(agent.state).not.toBe('AWAITING_APPROVAL');
+    expect(agent.validation).toEqual({ ok: false, command: 'exit 7' });
+
+    // And it is refused even if something asks for the publish anyway.
+    const events = [...rt.log.read(0)].map((e) => e.event);
+    expect(events.some((e) => e.type === 'publish.requested')).toBe(false);
+    const failures = events.filter((e) => e.type === 'agent.validated' && e.phase === 'failed');
+    expect(failures.length).toBeGreaterThan(1);
+  });
+
+  it('lets work through, and says so, when the validate command passes', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-val-ok' },
+      { kind: 'write', path: 'greeting.txt', content: 'hello' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute(
+      { type: 'agent.dispatch', task: { ...TASK, validateCommand: 'exit 0' } },
+      'cli',
+    );
+    const ready = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach review',
+    );
+    expect(agentOf(ready, agentId).validation).toEqual({ ok: true, command: 'exit 0' });
+  });
+
+  /**
+   * No command is unproven, which is not the same as failed.
+   *
+   * A reviewer approving a publish has to be able to tell "this passed the
+   * project's own check" from "nobody checked anything", and the snapshot is
+   * where that distinction has to survive.
+   */
+  it('marks work unproven rather than validated when no command was given', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-noval' },
+      { kind: 'write', path: 'greeting.txt', content: 'hello' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const ready = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach review',
+    );
+    expect(agentOf(ready, agentId).validation).toBeUndefined();
   });
 
   it('refuses to release a workspace as published when nothing was pushed', async () => {

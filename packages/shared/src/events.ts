@@ -109,6 +109,20 @@ export type DomainEvent =
         | { readonly type: 'answer'; readonly text: string }
         | { readonly type: 'approve' }
         | { readonly type: 'deny'; readonly message?: string };
+      /**
+       * Set when `agent.autoAllow` decided instead of a person, naming the
+       * pattern that fired. Without it a `system` approval is indistinguishable
+       * from the `system` denials the engine writes when a session dies, and
+       * "what did my allow list actually let through" becomes unanswerable.
+       */
+      readonly autoAllowPattern?: string;
+      /**
+       * Set when the screener decided instead of a rule, carrying the reason it
+       * gave. A screener creates a question a pattern does not — "why was this
+       * one fine?" — and the answer has to survive in the log, because by the
+       * time anyone asks, the session that produced it is gone.
+       */
+      readonly screenReason?: string;
     }
   | { readonly type: 'agent.error'; readonly agentId: string; readonly message: string }
   /** Layer-2 guard fired. Must be visible in the log — it is how a user confirms the gate works. */
@@ -136,6 +150,23 @@ export type DomainEvent =
       readonly command: string;
       readonly phase: 'start' | 'ok' | 'failed';
       /** Present on `ok` and `failed`. */
+      readonly detail?: string;
+      readonly durationMs?: number;
+    }
+  | {
+      /**
+       * The task's `validateCommand`, run by the core in the agent's workspace.
+       *
+       * Run here rather than trusted to the agent. It was only ever a sentence
+       * in the worker's prompt, and a worker published a package that did not
+       * compile: it ran the command, saw it fail, and wrote a completion
+       * summary anyway. A report is a claim; this is the check.
+       */
+      readonly type: 'agent.validated';
+      readonly agentId: string;
+      readonly command: string;
+      readonly phase: 'start' | 'ok' | 'failed';
+      /** Present on `ok` and `failed`; the tail of the output on a failure. */
       readonly detail?: string;
       readonly durationMs?: number;
     }

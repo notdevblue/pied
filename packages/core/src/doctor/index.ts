@@ -218,6 +218,63 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       },
     });
   }
+  const { autoAllow, alwaysAsk } = deps.config.agent;
+  if (autoAllow.length > 0) {
+    const quoted = (xs: readonly string[]): string => xs.map((p) => `"${p}"`).join(', ');
+    checks.push({
+      id: 'policy.agentAutoAllow',
+      status: 'warn',
+      // Both lists printed verbatim, and both matter: the machine layer sets
+      // them for every project on the box, and the exceptions are the half that
+      // makes a wide allow list defensible. A count would say a decision was
+      // made and not which one.
+      detail:
+        `agent.autoAllow has ${autoAllow.length} pattern(s) — Bash commands matching them run without a person seeing them: ` +
+        quoted(autoAllow) +
+        (alwaysAsk.length > 0
+          ? `. Except agent.alwaysAsk, which always reaches a person: ${quoted(alwaysAsk)}`
+          : '. Nothing is excepted — agent.alwaysAsk is empty.'),
+      fix: {
+        command: 'pied config set agent.autoAllow "[]"',
+        automatable: false,
+        reason: 'This is a deliberate policy choice; only the user should reverse it.',
+      },
+    });
+  }
+  // A catch-all leaves nothing `undecided`, so the screener never runs. Both
+  // settings look active in the file and one of them silently is not — which
+  // is worse than either choice made on purpose, because the user believes a
+  // judgement is happening that never happens.
+  if (deps.config.agent.screen.enabled && autoAllow.includes('*')) {
+    checks.push({
+      id: 'policy.agentScreenUnreachable',
+      status: 'warn',
+      detail:
+        'agent.screen.enabled is true but agent.autoAllow contains "*", which decides every eligible ' +
+        'command before the screener sees one — the screener will never run. Narrow autoAllow to the ' +
+        'commands you are certain about and let the screener answer the rest, or turn the screener off.',
+      fix: {
+        command: 'pied config set agent.screen.enabled false',
+        automatable: false,
+        reason: 'Only the user knows which of the two they meant to be deciding.',
+      },
+    });
+  }
+  if (deps.config.agent.screen.enabled) {
+    checks.push({
+      id: 'policy.agentScreen',
+      status: 'warn',
+      detail:
+        'agent.screen.enabled is true — a model decides the Bash commands the rules left undecided. ' +
+        'It cannot reach a chained command, a guard-denied one, or anything in agent.alwaysAsk, ' +
+        'and every decision it makes is in the event log with its reason.',
+      fix: {
+        command: 'pied config set agent.screen.enabled false',
+        automatable: false,
+        reason: 'This is a deliberate policy choice; only the user should reverse it.',
+      },
+    });
+  }
   if (deps.config.mcp.allowDirectDispatch) {
     checks.push({
       id: 'policy.mcpDirectDispatch',

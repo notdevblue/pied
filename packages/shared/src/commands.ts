@@ -11,6 +11,14 @@ export interface AgentSnapshot {
   readonly workspaceRoot?: string;
   readonly providerSessionId?: string;
   readonly changedFiles: readonly string[];
+  /**
+   * What the core's own run of `validateCommand` found.
+   *
+   * Absent means unproven — either the task named no command, or none has run
+   * yet. That is not the same as failed, and a reviewer has to be able to tell
+   * them apart before approving a publish.
+   */
+  readonly validation?: { readonly ok: boolean; readonly command: string };
   /** Unanswered questions / permission requests, oldest first. */
   readonly pending: readonly {
     readonly requestId: string;
@@ -74,6 +82,16 @@ export type Command =
       readonly message?: string;
     }
   | { readonly type: 'agent.interrupt'; readonly agentId: string }
+  /**
+   * Stop an agent and come back to it later.
+   *
+   * Not an interrupt, which ends a turn and leaves the session running, and not
+   * a discard, which gives the workspace back. Park closes the session and
+   * holds the lease, so the work survives and nothing is spending tokens while
+   * nobody is watching.
+   */
+  | { readonly type: 'agent.park'; readonly agentId: string }
+  | { readonly type: 'agent.resume'; readonly agentId: string }
   | { readonly type: 'agent.discard'; readonly agentId: string }
   | { readonly type: 'publish.request'; readonly agentId: string }
   | { readonly type: 'publish.approve'; readonly agentId: string }
@@ -106,6 +124,8 @@ export interface CommandResults {
   'agent.answer': { readonly ok: true };
   'agent.respondTool': { readonly ok: true };
   'agent.interrupt': { readonly ok: true };
+  'agent.park': { readonly ok: true };
+  'agent.resume': { readonly ok: true };
   'agent.discard': { readonly ok: true };
   'publish.request': { readonly ok: true };
   'publish.approve': { readonly ok: boolean; readonly ref?: string; readonly detail: string };
@@ -177,6 +197,12 @@ export const COMMAND_POLICY: Readonly<Record<CommandType, CommandPolicy>> = {
   'agent.answer': { origins: ['web', 'cli', 'mcp'], humanGate: false },
   'agent.respondTool': { origins: ['web', 'cli'], humanGate: true },
   'agent.interrupt': { origins: ['web', 'cli', 'mcp'], humanGate: false },
+  // Closer to discard than to interrupt, and closed to MCP for the same reason:
+  // park closes a session and holds a workspace lease until a person comes back
+  // to it, and resume spends tokens the way a dispatch does. Interrupt remains
+  // available to MCP for the "stop this turn" case.
+  'agent.park': { origins: ['web', 'cli'], humanGate: false },
+  'agent.resume': { origins: ['web', 'cli'], humanGate: false },
   'agent.discard': { origins: ['web', 'cli'], humanGate: true },
   'publish.request': { origins: ['web', 'cli', 'orchestrator', 'system'], humanGate: false },
   'publish.approve': { origins: ['web', 'cli'], humanGate: true },
