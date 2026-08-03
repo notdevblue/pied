@@ -26,7 +26,7 @@ export class ConfigEditError extends Error {
 }
 
 interface FieldSpec {
-  readonly type: 'string' | 'boolean' | 'integer';
+  readonly type: 'string' | 'boolean' | 'integer' | 'string[]';
   readonly description?: string;
   /**
    * Allowed values, when the schema names them.
@@ -41,6 +41,18 @@ interface FieldSpec {
 
 function fieldSpec(spec: Record<string, unknown>): FieldSpec | undefined {
   const type = spec['type'];
+  // `string[]` is a list of strings and nothing else. A general array type
+  // would mean guessing what the elements are from a value typed at a shell
+  // prompt; the only lists in the config are permission patterns.
+  if (type === 'array') {
+    const items = spec['items'];
+    if (typeof items !== 'object' || items === null) return undefined;
+    if ((items as Record<string, unknown>)['type'] !== 'string') return undefined;
+    return {
+      type: 'string[]',
+      ...(typeof spec['description'] === 'string' ? { description: spec['description'] } : {}),
+    };
+  }
   if (type !== 'string' && type !== 'boolean' && type !== 'integer') return undefined;
   const values = spec['enum'];
   return {
@@ -133,8 +145,30 @@ export function configFields(projectDir?: string): Map<string, FieldSpec> {
   return out;
 }
 
-function parseValue(raw: string, spec: FieldSpec, path: string): string | boolean | number {
+function parseValue(
+  raw: string,
+  spec: FieldSpec,
+  path: string,
+): string | boolean | number | string[] {
   switch (spec.type) {
+    // JSON, not a comma-split: these hold glob patterns, and a pattern is
+    // allowed to contain a comma. `[]` is the common case — it is what `doctor`
+    // hands out to turn a permission list back off.
+    case 'string[]': {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new ConfigEditError(
+          `"${path}" is a list of strings; got ${JSON.stringify(raw)}`,
+          'Write it as JSON: ["npm run *", "git status"], or [] to clear it.',
+        );
+      }
+      if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === 'string')) {
+        throw new ConfigEditError(`"${path}" is a list of strings; got ${JSON.stringify(raw)}`);
+      }
+      return parsed as string[];
+    }
     case 'boolean':
       if (raw === 'true') return true;
       if (raw === 'false') return false;
@@ -171,7 +205,7 @@ function readRawConfig(file: string): Record<string, unknown> {
 
 export interface ConfigSetResult {
   readonly path: string;
-  readonly value: string | boolean | number;
+  readonly value: string | boolean | number | readonly string[];
   readonly file: string;
 }
 

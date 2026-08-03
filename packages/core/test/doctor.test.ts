@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { runDoctor } from '../src/doctor/index.js';
 import { runStandaloneDoctor } from '../src/doctor/standalone.js';
+import { configFields } from '../src/config-edit.js';
 import { silentLogger } from '../src/logger.js';
 import { bundledPluginsDir } from '../src/paths.js';
 import { loadPlugins } from '../src/plugins/loader.js';
@@ -189,5 +190,56 @@ describe('doctor', () => {
     expect(report.ok).toBe(false);
     expect(report.checks.some((c) => c.id === 'plugins.none')).toBe(true);
     expect(report.checks.some((c) => c.id === 'provider.none')).toBe(true);
+  });
+  /**
+   * Every fix doctor prints has to be a command that exists.
+   *
+   * The contract is that an agent loops diagnose -> fix -> diagnose, so a fix
+   * naming a setting `pied config set` rejects is worse than no fix at all: the
+   * loop runs forever against a check nothing changed. Three settings shipped
+   * that way — `agent.autoAllow`, `agent.alwaysAsk`, `agent.screen.*` were read
+   * from the file and honoured, but never added to the config schema the field
+   * registry is built from, so the fix command errored.
+   */
+  it('only hands out fixes that name a setting config set accepts', async () => {
+    // Every policy toggle turned on at once, so the checks that carry a
+    // `config set` fix all fire and there is something to verify.
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: {
+        ...DEFAULT_CONFIG,
+        autoPublish: { enabled: true },
+        mcp: { allowDirectDispatch: true },
+        agent: {
+          autoAllow: ['npm run *'],
+          alwaysAsk: ['rm *'],
+          screen: { enabled: true },
+        },
+      },
+      projectDir: home,
+      searchPaths: [FIXTURES],
+    });
+
+    const fields = configFields(home);
+    let checked = 0;
+    for (const check of report.checks) {
+      const command = check.fix?.command;
+      if (command === undefined) continue;
+      const m = /^pied config set (?:--machine )?([\w.]+)/.exec(command);
+      if (!m) continue;
+      checked++;
+      expect(fields.has(m[1]!), `${check.id} offers "${command}"`).toBe(true);
+    }
+    // Otherwise this passes by finding nothing to check, which is how a net
+    // like this quietly stops being one.
+    expect(checked).toBeGreaterThan(2);
+  });
+
+  it('knows the permission settings, including the list-valued ones', () => {
+    const fields = configFields(home);
+    expect(fields.get('agent.autoAllow')?.type).toBe('string[]');
+    expect(fields.get('agent.alwaysAsk')?.type).toBe('string[]');
+    expect(fields.get('agent.screen.enabled')?.type).toBe('boolean');
+    expect(fields.get('agent.screen.model')?.type).toBe('string');
   });
 });
