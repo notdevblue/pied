@@ -74,8 +74,10 @@ export function applyRules(
 ): RuleVerdict {
   if (tool !== 'Bash') return { kind: 'ask', why: `${tool} is never decided automatically` };
 
-  const command = commandOf(input);
-  if (command === undefined) return { kind: 'ask', why: 'no command to read' };
+  const raw = commandOf(input);
+  if (raw === undefined) return { kind: 'ask', why: 'no command to read' };
+
+  const command = withoutRedundantCd(raw, policy.workspaceRoot);
   if (!SIMPLE_COMMAND.test(command)) {
     return { kind: 'ask', why: 'chained, quoted or redirected commands always ask' };
   }
@@ -95,6 +97,45 @@ export function applyRules(
 function firstMatch(command: string, patterns: readonly string[]): string | undefined {
   for (const pattern of patterns) if (toRegExp(pattern).test(command)) return pattern;
   return undefined;
+}
+
+/**
+ * Drop a leading `cd <this workspace> &&`, and only that.
+ *
+ * Workers hedge by prefixing their commands with a `cd` to the directory that
+ * is already the session's working directory. Telling them not to helps and
+ * does not settle it: one dispatch obeyed and the next four did not, and all
+ * four stopped on `npm install` and `npm run typecheck` — commands their
+ * operator had explicitly pre-approved. Prompt text is a tendency; this is the
+ * arithmetic.
+ *
+ * This is not a hole in rule 2. The prefix has to be a `cd` to *exactly* the
+ * workspace root the guard policy already names, so it is a provable no-op:
+ * the process is in that directory either way. `cd /etc && rm -rf x` matches
+ * nothing here, and the remainder still has to pass the simple-command check,
+ * the publish guard, and `alwaysAsk` on its own. What is stripped cannot change
+ * what the rest does.
+ *
+ * One prefix, once, anchored. No general "ignore the leading segment", because
+ * the moment the recogniser has to decide whether an arbitrary first command is
+ * harmless it is a judgement, and judgements belong to the screener.
+ */
+export function withoutRedundantCd(command: string, workspaceRoot: string): string {
+  const m = /^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*&&\s*(.+)$/s.exec(command);
+  if (!m) return command;
+  const target = m[1] ?? m[2] ?? m[3];
+  const rest = m[4];
+  if (target === undefined || rest === undefined) return command;
+  return samePath(target, workspaceRoot) ? rest.trim() : command;
+}
+
+/** Windows disagrees with itself about slashes and case; git and agents both. */
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string): string => {
+    const s = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    return process.platform === 'win32' ? s.toLowerCase() : s;
+  };
+  return norm(a) === norm(b);
 }
 
 function commandOf(input: unknown): string | undefined {

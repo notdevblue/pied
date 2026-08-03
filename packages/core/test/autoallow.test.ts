@@ -152,3 +152,68 @@ describe('alwaysAsk', () => {
     expect(verdict('git clean -xdf', wide).kind).toBe('allow');
   });
 });
+
+/**
+ * A `cd` to the directory the process is already in.
+ *
+ * Workers prefix it as a hedge, and it used to disqualify the command behind
+ * it: four agents in one dispatch stopped on `npm install` and
+ * `npm run typecheck`, both of which their operator had pre-approved. The
+ * prefix is stripped only when it names exactly the workspace the guard policy
+ * already carries, which makes it a provable no-op rather than a judgement.
+ */
+describe('the redundant cd', () => {
+  const WS = process.platform === 'win32' ? 'C:/wt/task' : '/wt/task';
+  const P = buildGuardPolicy(WS);
+
+  function at(command: string, over: Partial<PermissionRules> = {}) {
+    return applyRules('Bash', { command }, rules(over), P);
+  }
+
+  it('is stripped when it names this workspace, so the command behind it counts', () => {
+    expect(at(`cd "${WS}" && npm ci`)).toEqual({ kind: 'allow', pattern: 'npm ci' });
+    expect(at(`cd '${WS}' && npm run build`)).toEqual({ kind: 'allow', pattern: 'npm run *' });
+    expect(at(`cd ${WS} && npm ci`).kind).toBe('allow');
+  });
+
+  it('tolerates the slashes and case Windows disagrees with itself about', () => {
+    if (process.platform !== 'win32') return;
+    expect(at('cd "c:\\WT\\Task" && npm ci').kind).toBe('allow');
+    expect(at(`cd "${WS}/" && npm ci`).kind).toBe('allow');
+  });
+
+  it('is not stripped when it names anywhere else', () => {
+    for (const dir of ['/etc', '/wt/other', '..', '~']) {
+      expect(at(`cd "${dir}" && npm ci`), dir).toEqual({
+        kind: 'ask',
+        why: 'chained, quoted or redirected commands always ask',
+      });
+    }
+  });
+
+  /**
+   * Stripping one no-op prefix must not turn into stripping a segment. Every
+   * rule still applies to what is left, and nothing lets a second `&&` through.
+   */
+  it('leaves every other rule applying to what is left', () => {
+    // A second segment is still a chain.
+    expect(at(`cd "${WS}" && npm ci && git push`).kind).toBe('ask');
+    // The guard still decides.
+    expect(at(`cd "${WS}" && git push`, { autoAllow: ['*'] })).toEqual({
+      kind: 'ask',
+      why: 'the publish guard denied it',
+    });
+    // alwaysAsk still wins.
+    expect(at(`cd "${WS}" && rm -rf build`, { autoAllow: ['*'], alwaysAsk: ['rm *'] })).toEqual({
+      kind: 'ask',
+      why: 'alwaysAsk "rm *"',
+    });
+    // And an unmatched one is undecided, not allowed.
+    expect(at(`cd "${WS}" && codex exec --help`).kind).toBe('undecided');
+  });
+
+  it('only takes one, and only at the front', () => {
+    expect(at(`cd "${WS}" && cd "${WS}" && npm ci`).kind).toBe('ask');
+    expect(at(`npm ci && cd "${WS}"`).kind).toBe('ask');
+  });
+});
