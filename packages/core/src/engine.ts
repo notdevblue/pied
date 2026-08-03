@@ -826,6 +826,44 @@ export class Engine {
     }
   }
 
+  /**
+   * Run validations one at a time, across every agent.
+   *
+   * A project's `validateCommand` is usually its whole test suite, and the core
+   * runs one per agent as each turn ends. Four agents therefore meant four
+   * concurrent suites, each already running its own files in parallel and
+   * spawning real servers and terminals. Measured on this repository: four at
+   * once, three pass, one fails — a different test each time, none of them
+   * about the change being validated.
+   *
+   * That is the worst possible failure for this feature. A validation exists to
+   * tell an agent whether its own work holds; a flaky answer hands it a failure
+   * it did not cause, cannot reproduce, and burns both of its retries on.
+   * Serialising costs wall-clock — the fourth agent waits for three suites —
+   * and buys an answer that means something.
+   *
+   * Deliberately not configurable. "Let them overlap" is only safe if the
+   * project's suite is concurrency-safe, which is not a thing Pied can check
+   * and not a thing a user should have to be right about to get trustworthy
+   * results.
+   */
+  #validating: Promise<unknown> = Promise.resolve();
+
+  async #oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+    const before = this.#validating;
+    let done = (): void => undefined;
+    this.#validating = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    // A previous validation that threw must not wedge the queue behind it.
+    await before.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      done();
+    }
+  }
+
   /** The `done` payload, or nothing if the session ends without one. */
   async #firstStructuredOutput(session: AgentSession): Promise<unknown> {
     for await (const ev of session.events) {
@@ -959,7 +997,9 @@ export class Engine {
     this.#emit({ type: 'agent.validated', agentId, command, phase: 'start' });
 
     const startedAt = Date.now();
-    const result = await runShell(ws.root, command, this.#opts.config.workspace.setupTimeoutMs);
+    const result = await this.#oneAtATime(() =>
+      runShell(ws.root, command, this.#opts.config.workspace.setupTimeoutMs),
+    );
     const durationMs = Date.now() - startedAt;
 
     if (result.code === 0 && !result.timedOut) {

@@ -117,6 +117,15 @@ packages/
   auth check reported unknown, the protocol drift test skipped itself green,
   and the provider could not start at all. Arguments go through as an array,
   because a worker's task is one of them.
+- **Validations are serialised across every agent, deliberately and not
+  configurably.** A `validateCommand` is usually a whole test suite, and the
+  core runs one per agent as its turn ends. Four at once produced three passes
+  and one failure on this repository, a different test each time — which is
+  the worst thing a validation can do, because it hands an agent a failure it
+  did not cause, cannot reproduce, and spends both of its retries on. There is
+  no flag to let them overlap: that would only be safe if the project's suite
+  were concurrency-safe, which Pied cannot check and a user should not have to
+  be right about to get a trustworthy answer.
 - **The core runs `validateCommand`; the agent's report is not the check.**
   It used to be a sentence in the worker's prompt and nothing more, so
   `--validate` read like a gate and behaved like a suggestion — a worker ran

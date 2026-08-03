@@ -150,20 +150,18 @@ Small, real, and each one found by using the thing rather than reading it.
   agent in a project, so "this one may run the test suite unattended, that one
   may not" is not expressible. Fine while the list holds build and test
   commands; a problem the first time someone wants a wider list for one task.
-- **`validateCommand` makes N agents run the whole suite at once, and the
-  suite does not survive it.** The core runs the check when a turn ends, so
-  four dispatched agents means four concurrent `npm run typecheck && npm test`,
-  each of which itself runs 33 files in parallel and spawns real daemons and
-  pseudo terminals. Measured: four concurrent suites, three pass, one fails —
-  and a different test each time. That is now an ordinary operating condition
-  rather than an exotic one.
-  Two things follow, and only the first is done. The pty test's fixed render
-  delays are polls now (it was the one biting first, and a blank screen was
-  being read as a settled one). The general problem is not: every remaining
-  race in this suite is a tax on every dispatched agent, charged as a build
-  failure it did not cause, cannot fix, and burns both retries on. Scoping a
-  task's `validateCommand` to what it touched would dodge it; making the suite
-  concurrency-safe would fix it.
+- **Validations run one at a time, and the suite still is not
+  concurrency-safe.** The core runs a `validateCommand` per agent as each turn
+  ends, so four agents used to mean four concurrent test suites, each already
+  running its files in parallel and spawning real daemons and terminals.
+  Measured: three pass, one fails, a different test each time. `Engine` now
+  serialises them — the fourth agent waits for three suites, which costs
+  wall-clock and buys an answer that is about the change rather than about the
+  machine's load.
+  What that does not fix: this repository's own suite still fails roughly one
+  run in four when four copies overlap, which is what happens if anything else
+  is running tests at the same time. Serialising Pied's own validations removes
+  the common case, not the underlying race.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps

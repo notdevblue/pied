@@ -707,6 +707,68 @@ describe('engine end to end', () => {
     expect(agentOf(ready, agentId).validation).toBeUndefined();
   });
 
+  /**
+   * Two agents finishing at once must not run their checks at once.
+   *
+   * A `validateCommand` is usually a whole test suite, and four concurrent ones
+   * on this repository produce three passes and one failure, a different test
+   * each time. A validation that answers about the machine's load rather than
+   * about the change is worse than no validation: it hands an agent a failure
+   * it did not cause and spends both of its retries on it.
+   *
+   * The check is a command that refuses to run twice at once, so overlap shows
+   * up as a validation failure rather than as a timing assertion that would
+   * itself be flaky.
+   */
+  it('never runs two validations at the same time', async () => {
+    const lock = join(sandbox.base, 'validating.lock');
+    const script = join(sandbox.base, 'exclusive.cjs');
+    writeFileSync(
+      script,
+      [
+        "const fs = require('fs');",
+        `const lock = ${JSON.stringify(lock)};`,
+        // Somebody else is already inside: that is the failure this proves.
+        'if (fs.existsSync(lock)) process.exit(3);',
+        "fs.writeFileSync(lock, '1');",
+        // A real suite takes seconds; this holds the door open long enough for
+        // a second agent to collide with it if anything lets it.
+        'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);',
+        'fs.unlinkSync(lock);',
+      ].join(';\n'),
+      'utf8',
+    );
+
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-lock' },
+      { kind: 'write', path: 'out.txt', content: 'x' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const validateCommand = `node "${posix(script)}"`;
+    const ids = await Promise.all(
+      ['lock-a', 'lock-b'].map(async (taskId) => {
+        const r = await rt.bus.execute(
+          { type: 'agent.dispatch', task: { ...TASK, taskId, validateCommand } },
+          'cli',
+        );
+        return r.agentId;
+      }),
+    );
+
+    for (const agentId of ids) {
+      const s = await waitFor(
+        () => rt.engine.status(),
+        (x) => agentOf(x, agentId).validation !== undefined,
+        `${agentId} to finish validating`,
+        40_000,
+      );
+      // An overlap exits 3, which lands here as a failed validation.
+      expect(agentOf(s, agentId).validation, agentId).toEqual({ ok: true, command: validateCommand });
+    }
+  });
+
   it('refuses to release a workspace as published when nothing was pushed', async () => {
     // Guards the path where a bug elsewhere could delete a worktree holding the
     // only copy of an unpublished change.
