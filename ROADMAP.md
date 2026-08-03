@@ -104,26 +104,39 @@ Small, real, and each one found by using the thing rather than reading it.
   one tool that can reach outside, and the human answering its permission
   prompt is the whole boundary. Sandboxing it was considered and declined — the
   cost lands on every legitimate command an agent runs.
-- **Nothing stops a `provider-codex` worker from pushing.** `codex exec` has
-  no pre-execution approval hook, so layers 1 and 2 are both absent and layer 3
-  — only the core calls `WorkspaceProvider.publish()` — does not reach the
-  agent's own shell. `probe()` warns and the adapter reports each publish verb
-  it watched go by, which is visibility, not a gate. Closing it needs either a
-  sandbox that provably blocks egress or a codex release with a hook.
+- **A `provider-codex` worker can push its own branch, and that is accepted.**
+  `codex exec` has no pre-execution approval hook, so layers 1 and 2 are absent
+  and layer 3 does not reach the agent's own shell. What a bare `git push`
+  actually does was checked rather than assumed: an agent works in a worktree on
+  `pied/<slug>` with no upstream, and `push.autoSetupRemote` creates
+  `origin/pied/<slug>` — the same branch Pied would have published. Nothing
+  reaches a default branch, and a person still approves the merge, so the
+  decision is to live with it.
+  What is *not* covered by that reasoning, and is the reason this stays written
+  down: an explicit refspec (`git push origin HEAD:master`) or a force push
+  goes wherever it says, and nothing here stops either. The fix for that is
+  branch protection on the remote, which is outside Pied and worth having
+  regardless.
 - **Whether `codex exec --sandbox workspace-write` blocks network egress is
-  still unmeasured.** `codex sandbox` has a separate
-  `--sandbox-state-disable-network` flag, which suggests it does not, but the
-  subcommand needs a `[permissions]` profile in the user's `~/.codex/config.toml`
-  to run at all, and writing to a user's codex config to answer a question is
-  not a thing to do quietly. Until it is measured the capability stays `none`,
-  which is the rule: never claim `sandbox` you have not verified.
-- **A screened command costs 7–12 seconds.** Measured on a live run with
-  `claude-haiku-4-5`: two screened commands took 11.7s and 7.2s, against 7ms
-  for one the allow list matched. Almost all of it is session startup — the
-  screener reuses `AgentAdapter.start`, so judging one line spawns a whole
-  provider session. Keeping a warm session would amortise it and would also let
-  one judgement see the last one, which is the isolation the screener depends
-  on; that is the trade, and it has not been made.
+  unmeasured, and will stay that way.** It only mattered as a way to stop the
+  push above, and the push above is accepted. Measuring it needs a
+  `[permissions]` profile written into the user's `~/.codex/config.toml`, which
+  is not a thing to do to answer a question nobody is asking any more. Until
+  someone measures it the capability stays `none` — never claim a `sandbox` you
+  have not verified.
+- **A screened command costs 7–12 seconds, and the screener is on anyway.**
+  Measured with `claude-haiku-4-5`: 11.7s and 7.2s against 7ms for a command
+  the allow list matched. Almost all of it is session startup — the screener
+  reuses `AgentAdapter.start`, so judging one line spawns a whole provider
+  session. It is kept because the comparison is not 10s against 7ms, it is 10s
+  against however long until somebody looks at the screen. The allow list is
+  deliberately wide so the screener only sees the long tail: a new tool, an
+  unfamiliar flag, the first `npx <something>` of a task.
+  `autoAllow: ["*"]` would be wider still and would turn the screener off by
+  leaving nothing `undecided` — `doctor` warns about exactly that pairing.
+  Keeping it faster would mean a warm screening session, which would also let
+  one judgement see the last one; that is the isolation the design leans on, so
+  the trade is named and not made.
 - **`agent.alwaysAsk` is absolute, so it cannot be narrowed again.** `npx *` in
   the exception list also stops `npx tsc --noEmit`, however specific the
   `autoAllow` entry is. Deliberate — an exception a longer pattern could beat
