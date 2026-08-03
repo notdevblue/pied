@@ -1002,7 +1002,14 @@ export class Engine {
 
     this.#attempts.delete(agentId);
     const ok = await this.#validate(agentId, ws, agent.spec);
-    if (ok) this.#safeTransition(agentId, 'READY_FOR_REVIEW');
+    // Carried the rest of the way, exactly as a finished turn is. Stopping at
+    // READY_FOR_REVIEW made a passing `pied validate` need a second command to
+    // mean anything, and left the work sitting one step short of the person it
+    // was waiting for.
+    if (ok && agent.state !== 'AWAITING_APPROVAL') {
+      this.#safeTransition(agentId, 'READY_FOR_REVIEW');
+      await this.requestPublish(agentId);
+    }
     return {
       ok,
       detail: ok
