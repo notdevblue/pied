@@ -89,6 +89,18 @@ packages/
 
 ## Things that look wrong and are not
 
+- **The screener is a model deciding a permission, and the rules still bound
+  it.** `agent.screen.enabled` lets a model answer the requests `applyRules`
+  returns as `undecided` — never a chained, quoted or redirected command, never
+  one the publish guard denied, never one named in `alwaysAsk`. So the sentence
+  that was true before it existed is still true: *no chained command is ever run
+  without a person.* Widening it to judge `cd x && y` would make a model the sole
+  decider for exactly the shape an injected worker would reach for, and would
+  trade away the only claim here checkable by reading a regex. Every exit that
+  is not an explicit `allow` — timeout, crash, no provider, prose instead of a
+  verdict — is an `ask`, so being wrong costs a prompt and not a command. Off by
+  default, warned about by `doctor`, and each decision is in the log with the
+  reason it gave.
 - **`agent.alwaysAsk` beats `agent.autoAllow`, and nothing may reverse that.**
   Narrowing wins over widening, which is the only reason `autoAllow: ["*"]` is
   a sensible thing to write: let the ordinary work through, name the shapes

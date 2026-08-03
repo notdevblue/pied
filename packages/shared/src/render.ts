@@ -55,9 +55,11 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
         return {
           category: 'answer',
           text:
-            e.autoAllowPattern === undefined
-              ? `auto: ${what}${e.response.type === 'deny' && e.response.message ? ` — ${e.response.message}` : ''}`
-              : `auto: ${what} — matched autoAllow "${e.autoAllowPattern}"`,
+            e.autoAllowPattern !== undefined
+              ? `auto: ${what} — matched autoAllow "${e.autoAllowPattern}"`
+              : e.screenReason !== undefined
+                ? `auto: ${what} — screened: ${e.screenReason}`
+                : `auto: ${what}${e.response.type === 'deny' && e.response.message ? ` — ${e.response.message}` : ''}`,
         };
       }
       return { category: 'answer', text: `you: ${what}` };

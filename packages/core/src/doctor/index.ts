@@ -241,6 +241,21 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       },
     });
   }
+  if (deps.config.agent.screen.enabled) {
+    checks.push({
+      id: 'policy.agentScreen',
+      status: 'warn',
+      detail:
+        'agent.screen.enabled is true — a model decides the Bash commands the rules left undecided. ' +
+        'It cannot reach a chained command, a guard-denied one, or anything in agent.alwaysAsk, ' +
+        'and every decision it makes is in the event log with its reason.',
+      fix: {
+        command: 'pied config set agent.screen.enabled false',
+        automatable: false,
+        reason: 'This is a deliberate policy choice; only the user should reverse it.',
+      },
+    });
+  }
   if (deps.config.mcp.allowDirectDispatch) {
     checks.push({
       id: 'policy.mcpDirectDispatch',

@@ -107,6 +107,7 @@ describe('engine end to end', () => {
     else process.env['PIED_FAKE_SCRIPT'] = savedScript;
     delete process.env['PIED_FAKE_RESUME'];
     delete process.env['PIED_FAKE_SCRIPT_RESUME'];
+    delete process.env['PIED_FAKE_SCREEN'];
     // Windows keeps a directory locked for a moment after a process that had it
     // as its cwd exits — workspace.setup spawns one. Retry rather than fail the
     // test on cleanup.
@@ -477,6 +478,81 @@ describe('engine end to end', () => {
       .map((e) => e.event as { autoAllowPattern?: string });
     expect(auto).toHaveLength(1);
     expect(auto[0]!.autoAllowPattern).toBe('*');
+  });
+
+  /**
+   * The screener answers what the rules left open, and can reach nothing else.
+   *
+   * Its safety is not its judgement — it is the boundary around it. So the
+   * screener here is rigged to approve everything, and the test is that the
+   * command the rules already refused reaches a person anyway. If the ordering
+   * in `applyRules` ever regresses, or a caller reaches the screener by a route
+   * that skips the guard, this is what fails.
+   */
+  it('screens only what the rules left undecided, and never what they refused', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({
+        agent: { autoAllow: [], alwaysAsk: ['rm *'], screen: { enabled: true } },
+      }),
+      'utf8',
+    );
+    // Rigged to say yes to anything it is shown.
+    process.env['PIED_FAKE_SCREEN'] = JSON.stringify({
+      verdict: 'allow',
+      reason: 'routine and reversible',
+    });
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-screen' },
+      // Matched by no pattern: the screener's to decide, and it says yes.
+      { kind: 'approve', command: 'codex exec --help' },
+      // Named in alwaysAsk. A screener must not be able to override that.
+      { kind: 'approve', command: 'rm -rf build' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the excepted command to reach a person',
+    );
+    // Reaching the second command proves the screener let the first through.
+    expect(agentOf(blocked, agentId).pending[0]!.text).toContain('rm -rf build');
+
+    const auto = [...rt.log.read(0)]
+      .filter((e) => e.event.type === 'agent.responded')
+      .map((e) => e.event as { screenReason?: string; autoAllowPattern?: string });
+    expect(auto).toHaveLength(1);
+    expect(auto[0]!.screenReason).toBe('routine and reversible');
+    expect(auto[0]!.autoAllowPattern).toBeUndefined();
+  });
+
+  it('sends a command to a person when the screener answers with nonsense', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ agent: { autoAllow: [], screen: { enabled: true } } }),
+      'utf8',
+    );
+    // The failure that matters is not a wrong judgement, it is no judgement: a
+    // model that ignores the schema must cost a prompt, not a command.
+    process.env['PIED_FAKE_SCREEN'] = JSON.stringify({ verdict: 'yes, looks fine' });
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-junk' },
+      { kind: 'approve', command: 'codex exec --help' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the unscreenable command to reach a person',
+    );
+    expect(agentOf(blocked, agentId).pending[0]!.text).toContain('codex exec --help');
+    expect([...rt.log.read(0)].filter((e) => e.event.type === 'agent.responded')).toHaveLength(0);
   });
 
   /**

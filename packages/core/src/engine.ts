@@ -32,6 +32,7 @@ import {
   type WorldState,
 } from './projection.js';
 import { applyRules, type RuleVerdict } from './autoallow.js';
+import { SCREEN_SCHEMA, readVerdict, screenPrompt, type ScreenVerdict } from './screen.js';
 import { buildGuardPolicy, buildReadOnlyGuardPolicy } from './publish/guard.js';
 import { findStaleAgents } from './publish/overlap.js';
 import { runDoctor } from './doctor/index.js';
@@ -109,6 +110,24 @@ const RESUME_TASK =
   'The task has not changed and nobody has rejected your work. Your last action may ' +
   'have been cut short, so check the state of the workspace before you rely on it, ' +
   `then carry on from where you left off.\n\n${CWD_NOTE}`;
+
+/**
+ * How long a screener gets before the question goes to a person anyway.
+ *
+ * It sits in front of a command the agent is waiting on, so the cost of
+ * waiting is paid twice — once by the agent and once by whoever is watching.
+ * A screener slower than this is not saving anyone anything.
+ */
+const SCREEN_TIMEOUT_MS = 20_000;
+
+const TIMED_OUT = Symbol('screen timed out');
+
+function timeout(ms: number): Promise<typeof TIMED_OUT> {
+  return new Promise((resolve) => {
+    // Unref'd: a pending screener must not hold the process open at shutdown.
+    setTimeout(() => resolve(TIMED_OUT), ms).unref?.();
+  });
+}
 
 export class EngineError extends Error {
   readonly code: string;
@@ -686,6 +705,22 @@ export class Engine {
               });
               break;
             }
+            if (verdict.kind === 'undecided' && this.#opts.config.agent.screen.enabled) {
+              const screened = await this.#screen(agentId, verdict.command);
+              if (screened.allow) {
+                await this.#autoRespond(agentId, ev.requestId, session, {
+                  screenReason: screened.reason,
+                });
+                break;
+              }
+              // Recorded even when it refuses. "Why did this stop?" is the
+              // question a screener creates, and the card cannot answer it.
+              this.#logger.info('screener sent a command to the user', {
+                agentId,
+                command: verdict.command,
+                reason: screened.reason,
+              });
+            }
             this.#safeTransition(agentId, 'BLOCKED_ON_USER');
             break;
           }
@@ -728,6 +763,63 @@ export class Engine {
   }
 
   /**
+   * A one-shot session that answers one question and stops.
+   *
+   * Every exit that is not an explicit `allow` is an `ask`, including the ones
+   * that are nobody's fault: no provider, no structured output, a crash, a
+   * session that never finishes. The session is closed in a `finally` — a
+   * screener that hangs would otherwise leak a child process per prompt, which
+   * on a busy agent is worse than the delay it was added to avoid.
+   */
+  async #screen(agentId: string, command: string): Promise<ScreenVerdict> {
+    const agent = this.#world.agents.get(agentId);
+    const root = agent?.workspaceRoot;
+    if (!agent || root === undefined) return { allow: false, reason: 'no workspace to judge against' };
+
+    const providerId = this.#opts.config.defaultProvider ?? agent.spec.provider;
+    const adapter = this.#registry.provider(providerId);
+    if (!adapter) return { allow: false, reason: `provider ${providerId} is not loaded` };
+    if (!adapter.capabilities.structuredOutput) {
+      return { allow: false, reason: `provider ${providerId} cannot return a structured verdict` };
+    }
+
+    const model = this.#opts.config.agent.screen.model;
+    let session: AgentSession | undefined;
+    try {
+      session = await adapter.start({
+        agentId: `screen-${this.#newId()}`,
+        task: screenPrompt(command, root),
+        // The project, read-only: the screener answers from the command string,
+        // and pointing it at the worktree would invite it to go reading files
+        // the worker just wrote.
+        cwd: this.#opts.projectDir,
+        guard: buildReadOnlyGuardPolicy(this.#opts.projectDir),
+        outputSchema: SCREEN_SCHEMA,
+        ...(model === undefined ? {} : { model }),
+      });
+      const answered = this.#firstStructuredOutput(session);
+      const output = await Promise.race([answered, timeout(SCREEN_TIMEOUT_MS)]);
+      if (output === TIMED_OUT) {
+        return { allow: false, reason: `the screener did not answer within ${SCREEN_TIMEOUT_MS}ms` };
+      }
+      return readVerdict(output);
+    } catch (err) {
+      return { allow: false, reason: `the screener failed: ${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      await session?.close().catch(() => undefined);
+    }
+  }
+
+  /** The `done` payload, or nothing if the session ends without one. */
+  async #firstStructuredOutput(session: AgentSession): Promise<unknown> {
+    for await (const ev of session.events) {
+      if (ev.kind === 'done') return ev.structuredOutput;
+      if (ev.kind === 'error') throw new Error(ev.message);
+    }
+    return undefined;
+  }
+
+  /**
    * The one place a request is answered by anything other than a person.
    *
    * Single on purpose: `respondTool` and this have to end the same way, and the
@@ -738,7 +830,7 @@ export class Engine {
     agentId: string,
     requestId: string,
     session: AgentSession,
-    decidedBy: { autoAllowPattern?: string },
+    decidedBy: { autoAllowPattern?: string; screenReason?: string },
   ): Promise<void> {
     try {
       // Safe to await inside the pump: `respond` resolves the provider's stored

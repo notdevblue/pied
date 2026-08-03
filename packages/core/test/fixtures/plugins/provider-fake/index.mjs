@@ -79,6 +79,18 @@ class FakeSession {
 
   async #run() {
     try {
+      // A screening session, which the engine names `screen-<uuid>`. It answers
+      // once with whatever PIED_FAKE_SCREEN says and stops. Not scripted through
+      // PIED_FAKE_SCRIPT: a screener replaying the worker's script would make
+      // every screening test also a worker test.
+      if (this.spec.agentId.startsWith('screen-')) {
+        const raw = process.env['PIED_FAKE_SCREEN'];
+        this.events.push({
+          kind: 'done',
+          ...(raw === undefined ? {} : { structuredOutput: JSON.parse(raw) }),
+        });
+        return;
+      }
       // A resumed session echoes what it was told rather than replaying the
       // original script, which is what lets a test see that the engine really
       // re-attached and with which task text. PIED_FAKE_SCRIPT_RESUME gives a

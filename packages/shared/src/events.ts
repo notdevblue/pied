@@ -116,6 +116,13 @@ export type DomainEvent =
        * "what did my allow list actually let through" becomes unanswerable.
        */
       readonly autoAllowPattern?: string;
+      /**
+       * Set when the screener decided instead of a rule, carrying the reason it
+       * gave. A screener creates a question a pattern does not — "why was this
+       * one fine?" — and the answer has to survive in the log, because by the
+       * time anyone asks, the session that produced it is gone.
+       */
+      readonly screenReason?: string;
     }
   | { readonly type: 'agent.error'; readonly agentId: string; readonly message: string }
   /** Layer-2 guard fired. Must be visible in the log — it is how a user confirms the gate works. */
