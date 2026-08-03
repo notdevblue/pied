@@ -239,6 +239,16 @@ packages/
   `/agents`. Four agents at once stay legible because most of what they do is
   not worth a line. Gate cards come from the snapshot and never from history,
   so an answered question leaves no dead card with live keys on it.
+- **A gate card is pinned under its own divider, not scrolled with the feed.**
+  Inline, the one thing on screen that needed a decision looked exactly like
+  everything the agents happened to say, and scrolled off as they said more.
+  Only the selected card is drawn — pinning four would eat the conversation to
+  show a queue the divider already counts — and it is drawn *unselected*,
+  because nothing sits beside it to be distinguished from. Its keys moved to
+  the footer: the card is clipped with a `…` on a short terminal, and a key
+  hint that might not be on screen is worse than no hint. The footer also stops
+  offering `⏎ decide` the moment there is text to send, since that is what the
+  key would actually do.
 - **The TUI never emits `dimColor`.** That is SGR 2 (faint), which many
   terminals draw at about half the foreground, and it was on every meta line,
   hint and notice — text a person has to read. Anything that must be read is

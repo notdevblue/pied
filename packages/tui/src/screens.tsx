@@ -99,11 +99,34 @@ export function ProjectsScreen({
  * means something other than itself. The only keys are the ones printed on the
  * selected gate card and in the footer.
  */
-function footer(answering: boolean, gateCount: number, gateAt: number): string {
+/**
+ * What the keys are, at the moment they work.
+ *
+ * The pinned card no longer prints its own hint — it can be clipped, and a hint
+ * that might not be on screen is worse than none — so `⏎ decide` lives here
+ * instead. It has to come before the send hint: with a card up, enter on an
+ * empty line opens the decision rather than sending.
+ */
+function footer(answering: boolean, gateCount: number, gateAt: number, empty: boolean): string {
   if (answering) return 'esc cancel the answer · ⏎ send';
-  const base = '⏎ send · ctrl+j newline · / commands · esc back';
-  return gateCount > 1 ? `${base} · ↑↓ card ${gateAt + 1}/${gateCount}` : base;
+  const send = 'ctrl+j newline · / commands · esc back';
+  if (gateCount === 0) return `⏎ send · ${send}`;
+  const decide = empty ? '⏎ decide' : '⏎ send (clear the line to decide)';
+  const queue = gateCount > 1 ? ` · ↑↓ card ${gateAt + 1}/${gateCount}` : '';
+  return `${decide}${queue} · ${send}`;
 }
+
+/** A divider that says what the block under it is. */
+function rule(label: string, width: number): string {
+  const head = `── ${label} `;
+  return fit(head + '─'.repeat(Math.max(0, width - head.length)), width);
+}
+
+/** Stands in for the rows a card lost to a short terminal. */
+const CLIPPED: StyledLine = {
+  text: `${' '.repeat(AUTHOR_WIDTH)}   …`,
+  style: { color: undefined },
+};
 
 /**
  * A decision, opened deliberately.
@@ -177,16 +200,44 @@ export function ProjectScreen({
   const width = cols - 2;
   const inputRows = choice ? 2 : wrap(draft.value, width - 3).length;
   const menuRows = slash && !choice ? Math.min(slash.length, 6) : 0;
-  // header, rule, rule, prompt(s), footer, and the error line when there is one.
-  const feedHeight = Math.max(
-    3,
-    rows - 4 - Math.max(1, inputRows) - menuRows - (error ? 1 : 0),
-  );
 
   const gateList = feed.filter(isGate);
   const gateCount = gateList.length;
   const gateAt = Math.max(0, gateList.findIndex((g) => g.key === selected));
-  const lines = feed.flatMap((entry) => renderEntry(p, entry, entry.key === selected, width));
+  const gate = gateList[gateAt];
+
+  /**
+   * The thing waiting on you is pinned, not scrolled.
+   *
+   * It used to sit inline among everything the agents said, which meant the one
+   * item on the screen that needed a decision looked exactly like the sixty
+   * that did not, and scrolled away as they arrived. Only the selected card is
+   * drawn — it is the one the keys act on, and pinning four at once would eat
+   * the conversation to show a queue the footer already counts.
+   *
+   * Rendered unselected on purpose: nothing is next to it to be distinguished
+   * from, so the `▸` and the per-card key hint are noise here. The keys move to
+   * the footer, which is never truncated — that is what makes it safe to clip
+   * this block when a publish card lists more files than the terminal has room
+   * for.
+   */
+  // header, rule, rule, prompt(s), footer, and the error line when there is one.
+  const chrome = 4 + Math.max(1, inputRows) + menuRows + (error ? 1 : 0);
+  const forFeedAndGate = Math.max(1, rows - chrome);
+  const MIN_FEED = 3;
+  const full = live && gate ? renderEntry(p, gate, false, width) : [];
+  // Every row of the card costs the conversation a row, and the divider costs
+  // one more. Clipped rather than allowed to push the input off the bottom —
+  // predicting a height here and drawing a different number of rows is the
+  // exact mistake that made yoga silently drop the top line three times.
+  const room = Math.max(0, forFeedAndGate - MIN_FEED - 1);
+  const pinned = full.length > room ? [...full.slice(0, Math.max(0, room - 1)), CLIPPED] : full;
+  const gateRows = pinned.length > 0 ? pinned.length + 1 : 0;
+  const feedHeight = Math.max(MIN_FEED, forFeedAndGate - gateRows);
+
+  const lines = feed
+    .filter((entry) => !isGate(entry))
+    .flatMap((entry) => renderEntry(p, entry, false, width));
   const behind = Math.min(scroll, Math.max(0, lines.length - feedHeight));
   const shown = behind > 0 ? feedHeight - 1 : feedHeight;
 
@@ -202,7 +253,10 @@ export function ProjectScreen({
       </Box>
       <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
 
-      <Box flexDirection="column" height={feedHeight}>
+      {/* Bottom-aligned: the feed already shows the tail, so top-aligning it
+          left a hole between the newest thing said and the input, and the
+          pinned block below looked detached from a conversation it is part of. */}
+      <Box flexDirection="column" height={feedHeight} justifyContent="flex-end">
         {!live && <Unreachable project={project} />}
         {live && lines.length === 0 && <Empty />}
         {live &&
@@ -213,6 +267,19 @@ export function ProjectScreen({
           ))}
         {live && behind > 0 && <Text color={p.accent}>{`↑ ${behind} earlier`}</Text>}
       </Box>
+
+      {pinned.length > 0 && (
+        <>
+          <Text color={p.attention} bold>
+            {rule(gateCount > 1 ? `needs you (${gateAt + 1}/${gateCount})` : 'needs you', width)}
+          </Text>
+          {pinned.map((l, i) => (
+            <Text key={i} {...l.style} wrap="truncate">
+              {l.text}
+            </Text>
+          ))}
+        </>
+      )}
 
       <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
       {error && <Text color={p.danger}>{fit(error, width)}</Text>}
@@ -228,7 +295,7 @@ export function ProjectScreen({
             ? '⏎ try again · esc back'
             : choice
               ? '←→ choose · ⏎ do it · esc cancel'
-              : footer(answerTo !== undefined, gateCount, gateAt),
+              : footer(answerTo !== undefined, gateCount, gateAt, draft.value.length === 0),
           width,
         )}
       </Text>
