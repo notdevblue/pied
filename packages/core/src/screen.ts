@@ -22,8 +22,8 @@
  *    written by the agent under judgement, which may itself be repeating text
  *    it read from a file or a web page.
  *  - No tools, no MCP, read-only guard, and the project directory as cwd. The
- *    screener answers from the command string; it has no reason to go looking,
- *    and less reach if it is talked into trying.
+ *    screener answers from the command string and the workspace path; it has no
+ *    reason to go looking, and less reach if it is talked into trying.
  *  - Every path out of `screen()` that is not an explicit `allow` is `ask`:
  *    timeout, crash, closed session, missing capability, malformed answer.
  */
