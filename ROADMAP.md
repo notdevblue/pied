@@ -112,11 +112,14 @@ Small, real, and each one found by using the thing rather than reading it.
   `origin/pied/<slug>` — the same branch Pied would have published. Nothing
   reaches a default branch, and a person still approves the merge, so the
   decision is to live with it.
-  What is *not* covered by that reasoning, and is the reason this stays written
-  down: an explicit refspec (`git push origin HEAD:master`) or a force push
-  goes wherever it says, and nothing here stops either. The fix for that is
-  branch protection on the remote, which is outside Pied and worth having
-  regardless.
+  What is *not* covered by that reasoning: an explicit refspec
+  (`git push origin HEAD:master`) or a force push goes wherever it says, skips
+  the merge request entirely, and nothing in Pied stops either.
+  Branch protection was the obvious answer and this repository cannot have it —
+  measured, not assumed: the protection and ruleset endpoints both return 403
+  "Upgrade to GitHub Pro or make this repository public", and
+  `git push --dry-run origin HEAD:master` reports the push would succeed. So
+  there is no server-side net, and the only place left to put one is Pied.
 - **Whether `codex exec --sandbox workspace-write` blocks network egress is
   unmeasured, and will stay that way.** It only mattered as a way to stop the
   push above, and the push above is accepted. Measuring it needs a
