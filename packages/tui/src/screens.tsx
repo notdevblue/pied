@@ -499,6 +499,12 @@ export function renderEntry(
           entry.validation?.ok === true ? ok : entry.validation === undefined ? muted : danger,
           width,
         ),
+        // A second reader's findings, on the card rather than in a transcript
+        // nobody opens before approving. Advisory: it never changes what the
+        // keys do, only what the person pressing them knows.
+        ...entry.findings.map((f) =>
+          line(`${' '.repeat(AUTHOR_WIDTH)}   reviewer: ${f}`, attention, width),
+        ),
         ...entry.files.slice(0, 5).map((f) => line(`${' '.repeat(AUTHOR_WIDTH)}   ${f}`, muted, width)),
         ...keys(selected, '⏎ decide', accent),
       ];

@@ -83,6 +83,14 @@ class FakeSession {
       // once with whatever PIED_FAKE_SCREEN says and stops. Not scripted through
       // PIED_FAKE_SCRIPT: a screener replaying the worker's script would make
       // every screening test also a worker test.
+      if (this.spec.agentId.startsWith('review-')) {
+        const raw = process.env['PIED_FAKE_REVIEW'];
+        this.events.push({
+          kind: 'done',
+          ...(raw === undefined ? {} : { structuredOutput: JSON.parse(raw) }),
+        });
+        return;
+      }
       if (this.spec.agentId.startsWith('screen-')) {
         const raw = process.env['PIED_FAKE_SCREEN'];
         this.events.push({

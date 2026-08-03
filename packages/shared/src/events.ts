@@ -171,6 +171,22 @@ export type DomainEvent =
       readonly durationMs?: number;
     }
   | {
+      /**
+       * A second reading of the change, before anyone is asked to publish it.
+       *
+       * Advisory by construction: no state depends on it, and no verdict here
+       * stops the work or speeds it through. It exists because
+       * `validateCommand` only answers "did the command exit zero" — an agent
+       * shipped a package it never referenced from the root tsconfig, so the
+       * build skipped it, the check passed, no `dist` was produced, and the
+       * plugin could not have loaded.
+       */
+      readonly type: 'agent.reviewed';
+      readonly agentId: string;
+      readonly summary: string;
+      readonly findings: readonly { readonly detail: string; readonly file?: string }[];
+    }
+  | {
       readonly type: 'workspace.released';
       readonly agentId: string;
       readonly workspaceId: string;

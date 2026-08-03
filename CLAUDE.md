@@ -121,6 +121,22 @@ packages/
   auth check reported unknown, the protocol drift test skipped itself green,
   and the provider could not start at all. Arguments go through as an array,
   because a worker's task is one of them.
+- **A reviewer reads the diff before anyone is asked to publish, and it can
+  never block.** `validateCommand` answers "did the command exit zero", and a
+  dispatched agent showed how narrow that is: it added a 684-line package with
+  152 lines of passing tests and never referenced it from the root
+  `tsconfig.json`, so `tsc --build` skipped it, no `dist` was produced, the
+  manifest pointed at a file that would never exist — and the check passed
+  cleanly. Nothing that runs a command catches that; reading does.
+  So `Engine.#review` runs a read-only session on the diff and writes
+  `agent.reviewed`. No state depends on it. There is no verdict that stops the
+  work and none that speeds it through, because the findings are judgements and
+  a wrong one that blocked would cost a turn every time — and because an LLM
+  gating a human's decision is the shape invariant 1 exists to refuse. Every
+  failure is silent: no provider, no structured output, a timeout, an
+  unreadable answer, and the work reaches review unannotated exactly as before.
+  On by default, unlike every other switch, because it is the only one with no
+  authority to misuse.
 - **Validations are serialised across every agent, deliberately and not
   configurably.** A `validateCommand` is usually a whole test suite, and the
   core runs one per agent as its turn ends. Four at once produced three passes

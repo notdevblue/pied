@@ -108,6 +108,7 @@ describe('engine end to end', () => {
     delete process.env['PIED_FAKE_RESUME'];
     delete process.env['PIED_FAKE_SCRIPT_RESUME'];
     delete process.env['PIED_FAKE_SCREEN'];
+    delete process.env['PIED_FAKE_REVIEW'];
     // Windows keeps a directory locked for a moment after a process that had it
     // as its cwd exits — workspace.setup spawns one. Retry rather than fail the
     // test on cleanup.
@@ -758,15 +759,77 @@ describe('engine end to end', () => {
     );
 
     for (const agentId of ids) {
+      // AWAITING_APPROVAL, not "validation is set": the review runs after the
+      // verdict and before the card, so stopping at the verdict returns while
+      // another session is still open and leaves teardown fighting it.
       const s = await waitFor(
         () => rt.engine.status(),
-        (x) => agentOf(x, agentId).validation !== undefined,
-        `${agentId} to finish validating`,
+        (x) => agentOf(x, agentId).state === 'AWAITING_APPROVAL',
+        `${agentId} to reach review`,
         40_000,
       );
       // An overlap exits 3, which lands here as a failed validation.
       expect(agentOf(s, agentId).validation, agentId).toEqual({ ok: true, command: validateCommand });
     }
+  });
+
+  /**
+   * The reviewer annotates and never gates.
+   *
+   * It exists because `validateCommand` answers "did the command exit zero",
+   * and an agent shipped a package it never referenced from the root tsconfig:
+   * the build skipped it, the check passed, no `dist` was produced, and the
+   * plugin could not have loaded. Reading the diff is the only thing that
+   * catches that.
+   *
+   * Which is why it must not be able to stop anything. Its findings are
+   * judgements, and a wrong one that blocked would cost a turn every time.
+   */
+  it('puts what a reviewer found on the card without holding the work up', async () => {
+    process.env['PIED_FAKE_REVIEW'] = JSON.stringify({
+      summary: 'Adds a plugin package.',
+      findings: [
+        { detail: 'not referenced from the root tsconfig, so it never builds', file: 'tsconfig.json' },
+      ],
+    });
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-review' },
+      { kind: 'write', path: 'thing.txt', content: 'x' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const ready = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach review',
+    );
+    const a = agentOf(ready, agentId);
+    // Reached the card despite a finding: annotating, not gating.
+    expect(a.review?.findings[0]?.detail).toContain('never builds');
+    expect(a.review?.summary).toContain('plugin package');
+    expect(a.changedFiles).toContain('thing.txt');
+  });
+
+  it('sends work to review unannotated when the reviewer cannot answer', async () => {
+    // No provider verdict at all. A second reader that fails must leave things
+    // exactly where they were, never become a reason nobody can publish.
+    delete process.env['PIED_FAKE_REVIEW'];
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-noreview' },
+      { kind: 'write', path: 'thing.txt', content: 'x' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    const ready = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach review',
+    );
+    expect(agentOf(ready, agentId).review).toBeUndefined();
   });
 
   it('refuses to release a workspace as published when nothing was pushed', async () => {

@@ -80,6 +80,20 @@ export interface PiedConfig {
      * can reach, and every failure of it costs a prompt rather than a command.
      * See `screen.ts`.
      */
+    /**
+     * A second reading of a finished change, before a person is asked to
+     * publish it. Advisory only — it annotates, it never blocks.
+     *
+     * On by default, unlike every other switch here, because it is the only
+     * one that cannot make anything worse: it has no authority, and failing
+     * silently leaves the work exactly where it would have been. It is here at
+     * all because `validateCommand` passed a package that was never referenced
+     * from the build and therefore never compiled.
+     */
+    readonly review: {
+      readonly enabled: boolean;
+      readonly model?: string;
+    };
     readonly screen: {
       readonly enabled: boolean;
       /** Usually a smaller model than the workers': it reads one line. */
@@ -115,7 +129,7 @@ export const DEFAULT_CONFIG: PiedConfig = {
   logLevel: 'info',
   mcp: { allowDirectDispatch: false },
   autoPublish: { enabled: false },
-  agent: { autoAllow: [], alwaysAsk: [], screen: { enabled: false } },
+  agent: { autoAllow: [], alwaysAsk: [], review: { enabled: true }, screen: { enabled: false } },
   workspace: { setupTimeoutMs: DEFAULT_SETUP_TIMEOUT_MS },
   plugins: {},
 };
@@ -228,6 +242,7 @@ function merge(
   const autoRaw = (o['autoPublish'] ?? {}) as Record<string, unknown>;
   const agentRaw = (o['agent'] ?? {}) as Record<string, unknown>;
   const screenRaw = (agentRaw['screen'] ?? {}) as Record<string, unknown>;
+  const reviewRaw = (agentRaw['review'] ?? {}) as Record<string, unknown>;
   const wsRaw = (o['workspace'] ?? {}) as Record<string, unknown>;
   const pluginsRaw = o['plugins'];
   // Merged by id rather than replaced: a machine-wide `plugins.git.worktreeRoot`
@@ -246,6 +261,7 @@ function merge(
   const defaultEffort = effort(o['defaultEffort'], base.defaultEffort, 'defaultEffort');
   const workspaceSetup = str(wsRaw['setup'], base.workspace.setup, 'workspace.setup');
   const screenModel = str(screenRaw['model'], base.agent.screen.model, 'agent.screen.model');
+  const reviewModel = str(reviewRaw['model'], base.agent.review.model, 'agent.review.model');
 
   return {
     port: num(o['port'], base.port, 'port'),
@@ -268,6 +284,10 @@ function merge(
     agent: {
       autoAllow: strList(agentRaw['autoAllow'], base.agent.autoAllow, 'agent.autoAllow'),
       alwaysAsk: strList(agentRaw['alwaysAsk'], base.agent.alwaysAsk, 'agent.alwaysAsk'),
+      review: {
+        enabled: bool(reviewRaw['enabled'], base.agent.review.enabled, 'agent.review.enabled'),
+        ...(reviewModel === undefined ? {} : { model: reviewModel }),
+      },
       screen: {
         enabled: bool(screenRaw['enabled'], base.agent.screen.enabled, 'agent.screen.enabled'),
         ...(screenModel === undefined ? {} : { model: screenModel }),

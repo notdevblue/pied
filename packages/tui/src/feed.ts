@@ -92,6 +92,8 @@ export interface PublishEntry {
    * ever tried" should not look the same at that moment.
    */
   readonly validation?: { readonly ok: boolean; readonly command: string };
+  /** What a second reader flagged. Advisory — it never gates the card. */
+  readonly findings: readonly string[];
 }
 export interface OutboundEntry {
   readonly kind: 'outbound';
@@ -265,6 +267,7 @@ function gatesForAgent(a: AgentSnapshot): Gate[] {
       title: agentLabel(a.spec),
       files: a.changedFiles,
       ...(a.validation === undefined ? {} : { validation: a.validation }),
+      findings: (a.review?.findings ?? []).map((f) => (f.file ? `${f.file}: ${f.detail}` : f.detail)),
     });
   }
   return gates;

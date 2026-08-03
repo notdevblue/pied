@@ -33,6 +33,7 @@ import {
 } from './projection.js';
 import { applyRules, type RuleVerdict } from './autoallow.js';
 import { SCREEN_SCHEMA, readVerdict, screenPrompt, type ScreenVerdict } from './screen.js';
+import { REVIEW_SCHEMA, clipDiff, readReview, reviewPrompt } from './review.js';
 import { buildGuardPolicy, buildReadOnlyGuardPolicy } from './publish/guard.js';
 import { findStaleAgents } from './publish/overlap.js';
 import { runDoctor } from './doctor/index.js';
@@ -130,6 +131,13 @@ const SCREEN_TIMEOUT_MS = 20_000;
  * not going to on the fourth attempt, and by then nobody is watching the tokens.
  */
 const MAX_VALIDATION_RETRIES = 2;
+
+/**
+ * How long the reviewer gets. Longer than the screener's: it reads a whole
+ * diff rather than one line, and nobody is blocked while it thinks — the work
+ * is already validated and on its way to a person.
+ */
+const REVIEW_TIMEOUT_MS = 120_000;
 
 const TIMED_OUT = Symbol('screen timed out');
 
@@ -830,6 +838,65 @@ export class Engine {
   }
 
   /**
+   * Read the change once more before a person is asked to publish it.
+   *
+   * Every exit is silent. No provider, no structured output, an empty diff, a
+   * timeout, an unreadable answer — the work goes to review unannotated,
+   * exactly as it did before this existed. A second reader that cannot answer
+   * must never become a reason nobody can publish, which is also why nothing
+   * downstream branches on what it says.
+   */
+  async #review(agentId: string, ws: Workspace, spec: TaskSpec): Promise<void> {
+    if (!this.#opts.config.agent.review.enabled || !this.#vcs) return;
+
+    const providerId = this.#opts.config.defaultProvider ?? spec.provider;
+    const adapter = this.#registry.provider(providerId);
+    if (!adapter?.capabilities.structuredOutput) return;
+
+    let session: AgentSession | undefined;
+    try {
+      const diff = await this.#vcs.provider.diff(ws);
+      if (diff.trim().length === 0) return;
+
+      const model = this.#opts.config.agent.review.model;
+      session = await adapter.start({
+        agentId: `review-${this.#newId()}`,
+        task: reviewPrompt(spec.instruction, spec.validateCommand, clipDiff(diff)),
+        // The project, read-only. It is handed the diff rather than sent to
+        // find it, so it has no reason to go looking and less reach if the
+        // diff talks it into trying.
+        cwd: this.#opts.projectDir,
+        guard: buildReadOnlyGuardPolicy(this.#opts.projectDir),
+        outputSchema: REVIEW_SCHEMA,
+        ...(model === undefined ? {} : { model }),
+      });
+      const output = await Promise.race([
+        this.#firstStructuredOutput(session),
+        timeout(REVIEW_TIMEOUT_MS),
+      ]);
+      if (output === TIMED_OUT) {
+        this.#logger.warn('reviewer did not answer in time', { agentId });
+        return;
+      }
+      const review = readReview(output);
+      if (!review) return;
+      this.#emit({
+        type: 'agent.reviewed',
+        agentId,
+        summary: review.summary,
+        findings: review.findings,
+      });
+    } catch (err) {
+      this.#logger.warn('reviewer failed', {
+        agentId,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      await session?.close().catch(() => undefined);
+    }
+  }
+
+  /**
    * Run validations one at a time, across every agent.
    *
    * A project's `validateCommand` is usually its whole test suite, and the core
@@ -968,6 +1035,7 @@ export class Engine {
     // an agent sit in "ready" for as long as its own build took to fail.
     if (!(await this.#validate(agentId, ws, agent.spec))) return;
     this.#safeTransition(agentId, 'READY_FOR_REVIEW');
+    await this.#review(agentId, ws, agent.spec);
 
     this.#emit({ type: 'publish.requested', agentId, changedFiles: [...changed] });
     this.#safeTransition(agentId, 'AWAITING_APPROVAL');

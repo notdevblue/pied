@@ -255,6 +255,13 @@ export function ApprovalPanel({
             ? `Verified — ${agent.validation.command} passed.`
             : `Did not pass — ${agent.validation.command}.`}
       </p>
+      {agent.review !== undefined && agent.review.findings.length > 0 && (
+        <ul className="bad">
+          {agent.review.findings.map((f, i) => (
+            <li key={i}>{f.file ? `${f.file}: ${f.detail}` : f.detail}</li>
+          ))}
+        </ul>
+      )}
       <ul className="files">
         {agent.changedFiles.map((f) => (
           <li key={f}>{f}</li>

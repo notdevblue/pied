@@ -39,6 +39,7 @@ export interface AgentRecord {
    * should be able to tell those apart at a glance.
    */
   validation?: { ok: boolean; command: string };
+  review?: { summary: string; findings: { detail: string; file?: string }[] };
   lastError?: string;
 }
 
@@ -208,6 +209,12 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       break;
     }
 
+    case 'agent.reviewed': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.review = { summary: e.summary, findings: e.findings.map((f) => ({ ...f })) };
+      break;
+    }
+
     case 'agent.validated': {
       const a = world.agents.get(e.agentId);
       // Cleared on `start`, deliberately: while a check is running, the last
@@ -284,6 +291,7 @@ export function toAgentSnapshot(a: AgentRecord): AgentSnapshot {
     ...(a.providerSessionId === undefined ? {} : { providerSessionId: a.providerSessionId }),
     changedFiles: [...a.changedFiles],
     ...(a.validation === undefined ? {} : { validation: a.validation }),
+    ...(a.review === undefined ? {} : { review: a.review }),
     pending: a.pending.map((p) => ({
       requestId: p.requestId,
       kind: p.kind,

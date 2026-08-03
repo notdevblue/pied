@@ -19,6 +19,14 @@ export interface AgentSnapshot {
    * them apart before approving a publish.
    */
   readonly validation?: { readonly ok: boolean; readonly command: string };
+  /**
+   * What a second reader made of the change. Advisory, and absent when the
+   * reviewer is off or could not answer — never a reason the work is stuck.
+   */
+  readonly review?: {
+    readonly summary: string;
+    readonly findings: readonly { readonly detail: string; readonly file?: string }[];
+  };
   /** Unanswered questions / permission requests, oldest first. */
   readonly pending: readonly {
     readonly requestId: string;
