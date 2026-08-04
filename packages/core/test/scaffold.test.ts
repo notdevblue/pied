@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -171,5 +171,38 @@ describe('validatePlugin', () => {
     expect(entryCheck?.fix).toBeDefined();
     expect(entryCheck?.fix?.command).toContain('npm run build');
     expect(entryCheck?.fix?.automatable).toBe(true);
+  });
+});
+
+/**
+ * Static checks cannot see a broken contract.
+ *
+ * `validatePlugin` reads the manifest, the files and the apiVersion. A plugin
+ * whose entry exists but exports nothing the contract requires passes all of
+ * that and fails the moment anything loads it — which is precisely the
+ * "contract violation" the command is named for. `pied plugin validate` called
+ * the static half and reported ok; measured before the change:
+ * `validatePlugin -> ok: true`, `validateAndLoad -> ok: false`.
+ */
+describe('validating a plugin that does not honour its kind', () => {
+  it('passes the static checks and fails the loading one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pied-contract-'));
+    try {
+      const target = join(dir, 'demo');
+      await scaffold({ kind: 'provider', id: 'demo', outDir: target });
+      mkdirSync(join(target, 'dist'), { recursive: true });
+      // The entry exists, so every file check passes; it just is not a provider.
+      writeFileSync(join(target, 'dist', 'index.js'), 'export default { apiVersion: 1 };\n', 'utf8');
+
+      expect((await validatePlugin(target)).ok, 'static checks cannot see this').toBe(true);
+
+      const loaded = await validateAndLoad(target);
+      expect(loaded.ok).toBe(false);
+      expect(loaded.checks.some((c) => c.status === 'fail' && /createAdapter/.test(c.detail))).toBe(
+        true,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
   });
 });

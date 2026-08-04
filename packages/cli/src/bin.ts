@@ -20,7 +20,7 @@ import {
   runStandaloneDoctor,
   scaffold,
   schemaFor,
-  validatePlugin,
+  validateAndLoad,
   type SchemaName,
 } from '@pied/core';
 import type { PluginKind } from '@pied/plugin-api';
@@ -47,7 +47,8 @@ setup
   pied plugin list [--json]       loaded and failed plugins
   pied plugin scaffold --kind K --id I --out D
                                   generate a new plugin skeleton (provider|vcs|extension)
-  pied plugin validate <dir>      check a plugin directory for contract violations
+  pied plugin validate <dir>      check a plugin for contract violations; imports its
+                                  entry point, so it runs the plugin's own code
   pied project list [--json]      every project this machine knows, and its port
   pied project forget [dir]       drop one from that list; its history stays put
   pied vcs setup                  one-time provisioning (the Perforce pool's first sync)
@@ -389,7 +390,16 @@ async function main(argv: string[]): Promise<number> {
     }
     if (action === 'validate') {
       const dir = positionals[2] ?? '.';
-      const result = await validatePlugin(resolve(dir));
+      // `validateAndLoad`, not `validatePlugin`. The static half checks the
+      // manifest, the files and the apiVersion; only this one imports the
+      // entry and looks at what it exports, which is what "contract
+      // violations" means — a plugin missing `createAdapter` passes every
+      // static check and fails the moment anything tries to load it.
+      //
+      // It runs the plugin's code to do that. That is a real cost and the
+      // help says so: validating a directory you have not read executes what
+      // is in it.
+      const result = await validateAndLoad(resolve(dir));
       if (asJson) {
         emitJson(result);
       } else {
