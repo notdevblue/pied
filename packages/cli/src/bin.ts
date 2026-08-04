@@ -18,9 +18,12 @@ import {
   loadConfig,
   resolvePort,
   runStandaloneDoctor,
+  scaffold,
   schemaFor,
+  validateAndLoad,
   type SchemaName,
 } from '@pied/core';
+import type { PluginKind } from '@pied/plugin-api';
 import type { TaskSpec } from '@pied/shared';
 import { DEFAULT_PORT } from '@pied/shared';
 import { CliError, DaemonClient } from './client.js';
@@ -42,6 +45,10 @@ setup
   pied install [--dir D]          put \`pied\` on PATH, pointing at this checkout
   pied uninstall [--dir D]        take it off again
   pied plugin list [--json]       loaded and failed plugins
+  pied plugin scaffold --kind K --id I --out D
+                                  generate a new plugin skeleton (provider|vcs|extension)
+  pied plugin validate <dir>      check a plugin for contract violations; imports its
+                                  entry point, so it runs the plugin's own code
   pied project list [--json]      every project this machine knows, and its port
   pied project forget [dir]       drop one from that list; its history stays put
   pied vcs setup                  one-time provisioning (the Perforce pool's first sync)
@@ -85,6 +92,7 @@ const DAEMON_FREE = new Set([
   'logs',
   'doctor',
   'project',
+  'plugin',
   'install',
   'uninstall',
   'mcp',
@@ -163,6 +171,9 @@ async function main(argv: string[]): Promise<number> {
       machine: { type: 'boolean', default: false },
       dir: { type: 'string' },
       home: { type: 'string' },
+      kind: { type: 'string' },
+      id: { type: 'string' },
+      out: { type: 'string' },
     },
   });
 
@@ -339,6 +350,71 @@ async function main(argv: string[]): Promise<number> {
     if (asJson) emitJson(report);
     else emitLine(renderDoctor(report));
     return report.ok ? 0 : 3;
+  }
+
+  if (cmd === 'plugin') {
+    const action = positionals[1];
+    if (action === 'scaffold') {
+      const kind = values['kind'];
+      const id = values['id'];
+      const out = values['out'];
+      if (typeof kind !== 'string' || !['provider', 'vcs', 'extension'].includes(kind)) {
+        throw new CliError(
+          { code: 'usage', message: '--kind must be one of provider | vcs | extension' },
+          2,
+        );
+      }
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new CliError({ code: 'usage', message: '--id is required' }, 2);
+      }
+      if (typeof out !== 'string' || out.length === 0) {
+        throw new CliError({ code: 'usage', message: '--out is required' }, 2);
+      }
+      const result = scaffold({
+        kind: kind as PluginKind,
+        id,
+        outDir: resolve(out),
+      });
+      if (asJson) {
+        emitJson(result);
+      } else {
+        for (const f of result.files) emitLine(`wrote ${f}`);
+        emitLine('');
+        emitLine('Next steps:');
+        emitLine(`  cd "${resolve(out)}"`);
+        emitLine('  npm install');
+        emitLine('  npm run build');
+        emitLine('  pied plugin validate .');
+      }
+      return 0;
+    }
+    if (action === 'validate') {
+      const dir = positionals[2] ?? '.';
+      // `validateAndLoad`, not `validatePlugin`. The static half checks the
+      // manifest, the files and the apiVersion; only this one imports the
+      // entry and looks at what it exports, which is what "contract
+      // violations" means — a plugin missing `createAdapter` passes every
+      // static check and fails the moment anything tries to load it.
+      //
+      // It runs the plugin's code to do that. That is a real cost and the
+      // help says so: validating a directory you have not read executes what
+      // is in it.
+      const result = await validateAndLoad(resolve(dir));
+      if (asJson) {
+        emitJson(result);
+      } else {
+        emitLine(renderDoctor({ ok: result.ok, checks: result.checks }));
+      }
+      return result.ok ? 0 : 3;
+    }
+    // `list` requires the daemon because it shows runtime load status
+    if (action !== 'list') {
+      throw new CliError(
+        { code: 'usage', message: 'usage: pied plugin list | scaffold | validate' },
+        2,
+      );
+    }
+    // Fall through to daemon-connected section for `list`
   }
 
   if (cmd === 'daemon') {
@@ -661,9 +737,8 @@ async function main(argv: string[]): Promise<number> {
       }
 
       case 'plugin': {
-        if (positionals[1] !== 'list') {
-          throw new CliError({ code: 'usage', message: 'usage: pied plugin list' }, 2);
-        }
+        // scaffold and validate are handled in the daemon-free section above;
+        // only `list` reaches here
         const result = await client.execute({ type: 'plugin.list' });
         if (asJson) emitJson(result);
         else {

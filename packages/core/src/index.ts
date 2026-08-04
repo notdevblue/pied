@@ -92,3 +92,5 @@ export {
 export { schemaFor, type SchemaName } from './schema/index.js';
 export { Daemon, ensureToken, tokenPath, type DaemonOptions } from './daemon.js';
 export { createRuntime, type Runtime, type RuntimeOptions } from './runtime.js';
+export { scaffold, validateId, type ScaffoldOptions, type ScaffoldResult } from './scaffold.js';
+export { validatePlugin, validateAndLoad, type ValidateResult } from './validate.js';
