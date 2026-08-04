@@ -1,0 +1,18 @@
+{
+  "id": "slack-report",
+  "kind": "extension",
+  "apiVersion": 1,
+  "displayName": "Slack Report",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "channel": {
+        "type": "string",
+        "description": "Slack channel to post reports to (e.g., #pied-updates or C01234567)."
+      }
+    }
+  },
+  "secrets": ["SLACK_BOT_TOKEN"]
+}
