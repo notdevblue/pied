@@ -1,0 +1,37 @@
+{
+  "id": "url-fetch",
+  "kind": "extension",
+  "apiVersion": 1,
+  "displayName": "URL Fetch",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean",
+        "default": false,
+        "description": "Opt-in to allow the orchestrator to fetch URLs. Must be explicitly enabled."
+      },
+      "allowedHosts": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": [],
+        "description": "Hostnames the orchestrator may fetch from. Empty means none. Wildcards not supported."
+      },
+      "maxSizeBytes": {
+        "type": "integer",
+        "default": 1048576,
+        "minimum": 1,
+        "description": "Maximum response body size in bytes (default 1 MB)."
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "default": 30000,
+        "minimum": 1000,
+        "maximum": 120000,
+        "description": "Fetch timeout in milliseconds (default 30 seconds)."
+      }
+    }
+  }
+}
