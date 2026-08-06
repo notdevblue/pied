@@ -446,10 +446,28 @@ packages/
 - **The web palette is six accents with one meaning each, and the horizon is a
   status indicator.** aqua is the machine working, palm is it ended well, amber is
   your turn, coral is it went wrong, haze is background fact, cream is speech —
-  and nothing borrows another's. The gradient rule under the header turns from sea
-  to sunset when anything is waiting on a person, which is the one question the
-  page exists to answer; the count is in the header as text as well, because a
-  line of colour cannot be the only place it lives.
+  and nothing borrows another's. `--rose` is the seventh and is never applied to
+  anything: it exists so the sky has a band between the amber and the deep blue,
+  which is what stops a gradient from reading as a fade. The horizon under the
+  header turns from sea to sunset when anything is waiting on a person, which is
+  the one question the page exists to answer; the count is in the header as text
+  as well, because a line of colour cannot be the only place it lives.
+- **The sky is the background, not a stripe in it.** A dark navy page with
+  coloured accents is a 2020s dark theme, and the first attempt at this was
+  exactly that. Those sleeves put half the frame into an evening sky and set
+  everything else against it, so the light comes up from the bottom edge and the
+  page is read against that rather than against black. The rest of the period
+  signals are load-bearing in the same way: the horizon has its reflection under
+  it (one line alone is a divider), section heads use a stack of four hairlines
+  rather than one rule, the wordmark is chrome lettering clipped to the glyphs
+  with a cream fill left underneath for anything that ignores the clip, and a gate
+  carries its queue position as a track number — which is real information, since
+  gates are answered oldest first.
+- **The feed renders `**bold**` and `` `code` `` and nothing else.** Models answer
+  in markdown, so leaving it raw put `**like this**` in the middle of a sentence
+  somebody was reading. A parser is a dependency and a sanitising problem for two
+  syntaxes; the regex handles the two that turn up, and because it emits no links,
+  images or HTML there is nothing to inject through.
 - **An approval hands the tool back its original input.** `updatedInput` is what
   the tool runs with, not a patch over what it asked for — approving with `{}`
   runs `Bash` with no command. `provider-claude/src/permissions.ts` is a separate

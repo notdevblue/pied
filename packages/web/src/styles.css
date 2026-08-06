@@ -22,16 +22,20 @@
  */
 
 :root {
-  --night: #0e1830;
-  --dusk: #16223c;
-  --deep: #1d2c4c;
-  --line: #27395d;
-  --cream: #f4ece1;
-  --haze: #93a7c7;
-  --aqua: #52d4c8;
-  --palm: #8ed081;
-  --amber: #f7c05b;
-  --coral: #ff7f6e;
+  --night: #0b1026;
+  --dusk: #141c3a;
+  --deep: #1c2749;
+  --line: #2b3a66;
+  --cream: #f6ecdc;
+  --haze: #93a4c9;
+  --aqua: #4fd6cc;
+  --palm: #86d38a;
+  --amber: #f9c45c;
+  --coral: #ff7d68;
+  /* Sunset magenta. Gradients only — it carries no meaning, so nothing is ever
+     coloured by it, and it is the band between the amber and the deep blue that
+     makes the sky read as a sky rather than as a fade. */
+  --rose: #f2789f;
 
   --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
   /* Geometric humanist, the type on those sleeves. Falls back through what
@@ -47,15 +51,30 @@
 
 html, body, #root { height: 100%; }
 
+/*
+ * The sky is the background, not a stripe in it.
+ *
+ * A dark navy page with coloured accents is a 2020s dark theme; those sleeves
+ * put half the frame into an evening sky and let everything else sit against it.
+ * So the light comes up from the bottom edge — amber near the horizon, rose above
+ * it, deep indigo overhead — and the page is read against that rather than
+ * against black. Fixed, so scrolling the conversation does not drag the sky
+ * with it.
+ */
 body {
   margin: 0;
   color: var(--cream);
   font: 14.5px/1.6 var(--sans);
-  /* Night sky, lighter at the horizon. Two stops, no banding worth chasing. */
-  background: linear-gradient(#0b1428 0%, var(--night) 46%, #101d38 100%);
+  background:
+    radial-gradient(126% 58% at 50% 114%, rgba(249, 196, 92, 0.24), transparent 56%),
+    radial-gradient(114% 52% at 64% 110%, rgba(255, 125, 104, 0.28), transparent 58%),
+    radial-gradient(102% 48% at 24% 106%, rgba(242, 120, 159, 0.24), transparent 60%),
+    linear-gradient(#060a1a 0%, var(--night) 34%, #17204a 100%);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
+
+::selection { background: var(--amber); color: #241806; }
 
 /*
  * Left alone, Chrome draws a light-grey scrollbar over a night sky.
@@ -88,16 +107,38 @@ body {
 .top {
   display: flex;
   align-items: baseline;
-  gap: 16px;
-  padding: 22px 2px 12px;
+  gap: 18px;
+  padding: 26px 2px 14px;
 }
 
+/*
+ * Chrome lettering, italic, tracked wide.
+ *
+ * The first thing on one of those sleeves is the type, and it is almost never
+ * flat: a vertical highlight across the middle of the letterform, leaning
+ * forward. Rendered as a background gradient clipped to the glyphs, with the
+ * fill left as a colour so a browser that ignores the clip shows cream text
+ * instead of nothing at all.
+ */
 .wordmark {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.34em;
+  font-size: 17px;
+  font-weight: 500;
+  font-style: italic;
+  letter-spacing: 0.44em;
   text-transform: uppercase;
   margin: 0;
+  color: var(--cream);
+  background: linear-gradient(
+    176deg,
+    #ffffff 0%,
+    var(--cream) 34%,
+    #a9bade 52%,
+    var(--cream) 66%,
+    #dfe8f7 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .counts { color: var(--haze); font-variant-numeric: tabular-nums; }
@@ -121,23 +162,73 @@ body {
 
 .spacer { flex: 1; }
 
-/* The horizon. Sunset when something is waiting, sea when nothing is. */
+/*
+ * The horizon, with its reflection under it.
+ *
+ * Sea when nothing is waiting, sunset when something is. The second line is the
+ * water: those paintings are half sky and half the sky again, upside down and
+ * softer, and one line alone was a divider rather than a horizon.
+ */
 .horizon {
-  height: 4px;
+  /* Tall enough to hold the water. The reflection used to be drawn into the
+     conversation below it and crossed the first line of text. */
+  position: relative;
+  height: 11px;
   flex: none;
-  border-radius: 2px;
-  background: linear-gradient(90deg, var(--deep), var(--aqua) 58%, #a6ece4);
-  box-shadow: 0 0 20px rgba(82, 212, 200, 0.3), 0 6px 26px rgba(82, 212, 200, 0.14);
-  transition: background 400ms ease, box-shadow 400ms ease;
+  background: none;
+  transition: none;
 }
-.horizon.waiting {
-  background: linear-gradient(90deg, var(--deep) 4%, var(--amber) 50%, var(--coral));
-  box-shadow: 0 0 24px rgba(247, 192, 91, 0.42), 0 6px 30px rgba(255, 127, 110, 0.2);
+.horizon::before,
+.horizon::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    transparent 0,
+    var(--aqua) 9%,
+    #c8f6f0 50%,
+    var(--aqua) 91%,
+    transparent 100%
+  );
+  transition: background 500ms ease, box-shadow 500ms ease;
 }
-.horizon.down {
+.horizon::before {
+  top: 0;
+  /* The glow, and then the sky's own colour thrown downward — the conversation
+     scrolls under this line and its clipped first row used to end in a hard cut
+     a couple of pixels below it. */
+  box-shadow: 0 0 26px rgba(79, 214, 204, 0.42), 0 11px 16px -5px #070c1e;
+}
+.horizon::after {
+  top: 8px;
+  height: 2px;
+  opacity: 0.3;
+  filter: blur(1.6px);
+}
+.horizon.waiting::before,
+.horizon.waiting::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0,
+    var(--rose) 8%,
+    var(--coral) 38%,
+    var(--amber) 68%,
+    #ffe4ad 92%,
+    transparent 100%
+  );
+}
+.horizon.waiting::before {
+  box-shadow: 0 0 28px rgba(249, 196, 92, 0.5), 0 11px 16px -5px #070c1e;
+}
+.horizon.down::before,
+.horizon.down::after {
   background: var(--line);
   box-shadow: none;
 }
+.horizon.down::after { opacity: 0.12; }
 
 /* ─────────────────────────────────────────────────────── conversation */
 
@@ -175,6 +266,15 @@ body {
 .who.you { color: var(--aqua); }
 .who.plan { color: var(--amber); }
 .what { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.what strong { font-weight: 600; color: #fffaf2; }
+.what code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  color: var(--aqua);
+  background: rgba(79, 214, 204, 0.09);
+  border-radius: 3px;
+  padding: 0 4px;
+}
 .say.note .what { color: var(--haze); }
 .say.note.ok .what { color: var(--palm); }
 .say.note.bad .what { color: var(--coral); }
@@ -203,44 +303,95 @@ body {
 
 .needs-you { padding-top: 6px; }
 
+/*
+ * A set of rules, the way a printed sleeve does it.
+ *
+ * Four hairlines rather than one: a single line is a divider on any website ever
+ * made, and a stack of them is the device that was actually used to head a
+ * section in that decade's print. Faded to the right so it reads as ruling
+ * rather than as a table.
+ */
 .rule {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   color: var(--amber);
   font-size: 11px;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.22em;
   text-transform: uppercase;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
 }
 .rule::after {
   content: '';
   flex: 1;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(247, 192, 91, 0.5), transparent);
+  height: 9px;
+  background: repeating-linear-gradient(
+    180deg,
+    currentColor 0 1px,
+    transparent 1px 3px
+  );
+  opacity: 0.55;
+  mask-image: linear-gradient(90deg, #000 0, transparent 92%);
+  -webkit-mask-image: linear-gradient(90deg, #000 0, transparent 92%);
 }
 
-.gates { display: flex; flex-direction: column; gap: 10px; max-height: 42vh; overflow-y: auto; }
+.gates { display: flex; flex-direction: column; gap: 12px; max-height: 42vh; overflow-y: auto; }
 
+/*
+ * A gate, laid out like a track on a sleeve: its number in the margin, the
+ * credit line above the title.
+ *
+ * The number is not decoration — gates queue oldest first and are answered in
+ * that order, so it is the position in the queue. The colour block across the top
+ * replaces the left-hand stripe every card component has: on a sleeve the block
+ * of flat colour is the frame, not a rule beside it.
+ */
 .gate {
-  background: var(--dusk);
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px 1fr;
+  gap: 0 14px;
+  background: linear-gradient(180deg, rgba(28, 39, 73, 0.92), rgba(20, 28, 58, 0.92));
   border: 1px solid var(--line);
-  border-left: 3px solid var(--amber);
   border-radius: var(--radius);
-  padding: 13px 15px;
+  padding: 15px 16px 14px;
+  overflow: hidden;
 }
-.gate.irreversible { border-left-color: var(--coral); }
+.gate::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--amber), var(--rose) 78%, transparent);
+}
+.gate.irreversible::before {
+  background: linear-gradient(90deg, var(--coral), var(--rose) 72%, transparent);
+}
+
+.gate .track {
+  grid-row: 1 / span 20;
+  font-size: 21px;
+  font-weight: 500;
+  font-style: italic;
+  line-height: 1;
+  color: var(--amber);
+  font-variant-numeric: tabular-nums;
+  padding-top: 1px;
+}
+.gate.irreversible .track { color: var(--coral); }
+
+.gate > *:not(.track) { grid-column: 2; }
 .gate h2 {
-  margin: 0 0 3px;
-  font-size: 14.5px;
+  margin: 0 0 4px;
+  font-size: 15px;
   font-weight: 600;
 }
 .gate .from {
   color: var(--haze);
-  font-size: 11.5px;
-  letter-spacing: 0.08em;
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
-  margin: 0 0 8px;
+  margin: 0 0 6px;
 }
 .gate p { margin: 0 0 8px; }
 .gate p:last-child { margin-bottom: 0; }

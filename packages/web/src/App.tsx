@@ -158,8 +158,8 @@ export default function App() {
             needs you{open.length > 1 ? ` · ${open.length}` : ''}
           </p>
           <div className="gates">
-            {open.map((g) => (
-              <GateCard key={g.key} gate={g} decide={decide} />
+            {open.map((g, i) => (
+              <GateCard key={g.key} gate={g} index={i + 1} decide={decide} />
             ))}
           </div>
         </div>

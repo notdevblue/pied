@@ -80,6 +80,37 @@ function Who({ author }: { author: Author }) {
 }
 
 /**
+ * Bold and code spans, and nothing else.
+ *
+ * Models answer in markdown, so leaving it raw put `**like this**` on screen in
+ * the middle of a sentence somebody was reading. A parser is a dependency and a
+ * sanitising problem for two syntaxes; this handles the two that actually turn up
+ * and leaves every other character exactly as it was — no links, no images, no
+ * HTML, so there is nothing here to inject through.
+ */
+const INLINE = /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
+
+function inline(text: string): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  let at = 0;
+  let key = 0;
+  for (const m of text.matchAll(INLINE)) {
+    const start = m.index ?? 0;
+    if (start > at) out.push(text.slice(at, start));
+    out.push(
+      m[1] !== undefined ? (
+        <strong key={key++}>{m[1]}</strong>
+      ) : (
+        <code key={key++}>{m[2]}</code>
+      ),
+    );
+    at = start + m[0].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+/**
  * The conversation.
  *
  * Only what a person would have said out loud reaches this: a request, a reply,
@@ -94,7 +125,7 @@ export function Feed({ entries }: { entries: readonly (SaidEntry | NoteEntry)[] 
         e.kind === 'said' ? (
           <div className="say" key={e.key}>
             <Who author={e.author} />
-            <p className="what">{e.text}</p>
+            <p className="what">{inline(e.text)}</p>
           </div>
         ) : (
           <div className={`say note ${e.tone}`} key={e.key}>
@@ -123,13 +154,36 @@ function Empty() {
   );
 }
 
-export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
+/**
+ * Where this gate sits in the queue.
+ *
+ * Gates are answered oldest first — that is the only order that does not strand
+ * one at the top forever — so the number is the position, not an ornament.
+ */
+function Track({ n }: { n: number }) {
+  return (
+    <span className="track" aria-hidden>
+      {n}
+    </span>
+  );
+}
+
+export function GateCard({
+  gate,
+  index,
+  decide,
+}: {
+  gate: Gate;
+  index: number;
+  decide: Decisions;
+}) {
   switch (gate.kind) {
     case 'question':
-      return <QuestionCard gate={gate} decide={decide} />;
+      return <QuestionCard gate={gate} index={index} decide={decide} />;
     case 'permission':
       return (
         <section className="gate">
+          <Track n={index} />
           <p className="from">{authorLabel(gate.author)} · permission</p>
           <h2>{gate.detail}</h2>
           <p className="fine">
@@ -152,6 +206,7 @@ export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
     case 'plan':
       return (
         <section className="gate">
+          <Track n={index} />
           <p className="from">plan</p>
           <h2>
             {gate.tasks.length} task{gate.tasks.length === 1 ? '' : 's'} proposed
@@ -175,6 +230,7 @@ export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
     case 'publish':
       return (
         <section className="gate irreversible">
+          <Track n={index} />
           <p className="from">{authorLabel(gate.author)} · ready to publish</p>
           <h2>
             {gate.files.length} file{gate.files.length === 1 ? '' : 's'} changed
@@ -221,6 +277,7 @@ export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
     case 'outbound':
       return (
         <section className="gate irreversible">
+          <Track n={index} />
           <p className="from">{authorLabel(gate.author)} · sends off this machine</p>
           <h2>{gate.title}</h2>
           <p>{gate.detail}</p>
@@ -243,10 +300,19 @@ export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
   }
 }
 
-function QuestionCard({ gate, decide }: { gate: Gate & { kind: 'question' }; decide: Decisions }) {
+function QuestionCard({
+  gate,
+  index,
+  decide,
+}: {
+  gate: Gate & { kind: 'question' };
+  index: number;
+  decide: Decisions;
+}) {
   const [text, setText] = useState('');
   return (
     <section className="gate">
+      <Track n={index} />
       <p className="from">{authorLabel(gate.author)} asks</p>
       <h2>{gate.text}</h2>
       {gate.options.length > 0 && (
