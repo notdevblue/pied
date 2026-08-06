@@ -6,7 +6,7 @@ import type {
   StoredEvent,
   TaskSpec,
 } from '@pied/shared';
-import { buildFeed, defaultGate, gates, isGate, summarise } from '../src/feed.js';
+import { buildFeed, defaultGate, gates, isGate, summarise } from '@pied/shared';
 import { fit, transcriptLines, visibleSlice, wrap } from '../src/model.js';
 import { EMPTY_DRAFT, applyKey } from '../src/input.js';
 import { detectTheme } from '../src/theme.js';

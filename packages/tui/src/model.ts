@@ -1,5 +1,5 @@
-import type { AgentSnapshot, DomainEvent, RenderedLine, StoredEvent } from '@pied/shared';
-import { clip, renderEvent, short } from '@pied/shared';
+import type { DomainEvent, RenderedLine, StoredEvent } from '@pied/shared';
+import { renderEvent } from '@pied/shared';
 
 /**
  * The measuring done before anything is drawn.
@@ -45,59 +45,6 @@ export function wrap(text: string, width: number): string[] {
     out.push(line);
   }
   return out;
-}
-
-/**
- * One line for "what is this one doing".
- *
- * A state name answers a different question. Four agents all reading `RUNNING`
- * tell you nothing about which is stuck on a test and which is halfway through a
- * file, and that is the question you have when you open a list of them.
- *
- * Newest fact wins, with one exception in front: a pending request outranks
- * everything, because it is the only entry on the list that is not going to move
- * until you do something. Thinking blocks are skipped — they are drill-in
- * material, and a half-formed sentence is a worse summary than the tool call
- * before it.
- */
-export function agentSummary(
-  events: readonly StoredEvent<DomainEvent>[],
-  agent: AgentSnapshot,
-): string {
-  const first = agent.pending[0];
-  if (first) {
-    return first.kind === 'ask'
-      ? `waiting on you — ${clip(first.text, 200)}`
-      : `waiting on you — permission: ${clip(first.text, 200)}`;
-  }
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]!.event;
-    if (!('agentId' in e) || e.agentId !== agent.agentId) continue;
-    switch (e.type) {
-      case 'agent.tool':
-        // A tool that has not reported back is what it is doing *now*; one that
-        // has is the last thing it did, and saying which is which matters when
-        // the difference is a build that hung.
-        return e.status === 'start'
-          ? `running ${e.name} ${short(e.input)}`
-          : `last ran ${e.name}`;
-      case 'agent.validated':
-        return e.phase === 'start'
-          ? `verifying: ${e.command}`
-          : `${e.command} ${e.phase === 'ok' ? 'passed' : 'did not pass'}`;
-      case 'workspace.setup':
-        if (e.phase === 'start') return `preparing its workspace: ${e.command}`;
-        continue;
-      case 'agent.output':
-        if (e.stream === 'thinking') continue;
-        return clip(e.text, 300);
-      case 'agent.messageQueued':
-        return `you said: ${clip(e.text, 200)}`;
-      default:
-        continue;
-    }
-  }
-  return 'nothing yet';
 }
 
 /** An agent's whole history, tool calls included. Used by the drill-in only. */

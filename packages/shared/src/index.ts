@@ -31,5 +31,32 @@ export {
 export type { LineCategory, RenderedLine } from './render.js';
 export { agentLabel, clip, renderEvent, short } from './render.js';
 
+export type {
+  Author,
+  FeedEntry,
+  Gate,
+  NoteEntry,
+  OutboundEntry,
+  PermissionEntry,
+  PlanEntry,
+  PublishEntry,
+  QuestionEntry,
+  SaidEntry,
+  Summary,
+  Tone,
+} from './feed.js';
+export {
+  agentSummary,
+  authorLabel,
+  buildFeed,
+  defaultGate,
+  describeTool,
+  gates,
+  history,
+  isGate,
+  summarise,
+  summaryOf,
+} from './feed.js';
+
 export type { ClientMessage, PiedError, ServerMessage } from './wire.js';
 export { DEFAULT_HOST, DEFAULT_PORT, PIED_VERSION } from './wire.js';

@@ -13,9 +13,17 @@ import {
   setPiedHome,
   type ProjectEntry,
 } from '@pied/core';
-import { PARKABLE, type AgentSnapshot, type Command } from '@pied/shared';
+import {
+  PARKABLE,
+  buildFeed,
+  defaultGate,
+  gates,
+  type AgentSnapshot,
+  type Command,
+  type FeedEntry,
+  type Gate,
+} from '@pied/shared';
 import { type ClientFactory, type ProjectView, useFleet } from './fleet.js';
-import { type FeedEntry, type Gate, buildFeed, defaultGate, gates } from './feed.js';
 import { eventsForAgent, transcriptLines } from './model.js';
 import {
   type BrowseState,

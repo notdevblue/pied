@@ -2,23 +2,24 @@ import { Box, Text } from 'ink';
 import type {
   AgentSnapshot,
   AgentState,
+  Author,
   DomainEvent,
+  FeedEntry,
   RenderedLine,
   StoredEvent,
 } from '@pied/shared';
-import { PARKABLE, agentLabel } from '@pied/shared';
+import {
+  PARKABLE,
+  agentLabel,
+  agentSummary,
+  authorLabel,
+  history,
+  isGate,
+  summarise,
+} from '@pied/shared';
 import type { ProjectView } from './fleet.js';
 import { type Columns, type Entry, looksLikeProject } from './browse.js';
-import { type Author, type FeedEntry, authorLabel, isGate, summarise } from './feed.js';
-import {
-  CARET,
-  agentSummary,
-  eventsForAgent,
-  fit,
-  transcriptLines,
-  visibleSlice,
-  wrap,
-} from './model.js';
+import { CARET, eventsForAgent, fit, transcriptLines, visibleSlice, wrap } from './model.js';
 import { usePalette } from './palette.js';
 import { SPINNER, STATE_LOOK, categoryStyle, toneStyle, type Palette } from './theme.js';
 import type { Draft } from './input.js';
@@ -249,9 +250,7 @@ export function ProjectScreen({
   const gateRows = pinned.length > 0 ? pinned.length + 1 : 0;
   const feedHeight = Math.max(MIN_FEED, forFeedAndGate - gateRows);
 
-  const lines = feed
-    .filter((entry) => !isGate(entry))
-    .flatMap((entry) => renderEntry(p, entry, false, width));
+  const lines = history(feed).flatMap((entry) => renderEntry(p, entry, false, width));
   const behind = Math.min(scroll, Math.max(0, lines.length - feedHeight));
   const shown = behind > 0 ? feedHeight - 1 : feedHeight;
 
