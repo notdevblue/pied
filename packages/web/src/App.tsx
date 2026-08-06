@@ -8,7 +8,9 @@ import {
   DiffView,
   Feed,
   GateCard,
+  Hints,
   Horizon,
+  Section,
   SystemPanel,
   type Decisions,
   type PluginRow,
@@ -153,22 +155,40 @@ export default function App() {
       </div>
 
       {open.length > 0 && (
-        <div className="needs-you">
-          <p className="rule">
-            needs you{open.length > 1 ? ` · ${open.length}` : ''}
-          </p>
+        <>
+          <Section label={`needs you${open.length > 1 ? ` · ${open.length}` : ''}`} />
           <div className="gates">
-            {open.map((g, i) => (
-              <GateCard key={g.key} gate={g} index={i + 1} decide={decide} />
+            {open.map((g) => (
+              <GateCard key={g.key} gate={g} decide={decide} />
             ))}
           </div>
-        </div>
+        </>
       )}
+
+      <div className="rule" aria-hidden>
+        {'─'.repeat(400)}
+      </div>
 
       <Composer
         busy={busy}
         onSend={(request) => run(() => execute({ type: 'plan.request', request }))}
       />
+
+      {/* The keys, along the bottom, the way the terminal prints them — and kept
+          to one line that fits, since a hint truncated to `thi…` is worse than a
+          shorter one. Nothing is offered here that is not on screen when it works. */}
+      <Hints>
+        <b>⏎</b> send ·{' '}
+        {open.length > 0 ? (
+          <>
+            click a <b>[bracketed]</b> word to decide
+          </>
+        ) : (
+          <>
+            <b>agents</b> for tool calls and transcripts
+          </>
+        )}
+      </Hints>
 
       {agentsOpen && (
         <AgentsPanel

@@ -1,105 +1,83 @@
 /*
- * Pied, in the browser.
+ * Pied, in the browser — which is the terminal, in the browser.
  *
- * The look is city pop — Hiroshi Nagai's pools and horizons, the sleeve of a
- * 1983 Tatsuro Yamashita record — rather than the vaporwave it gets confused
- * with: clean fields of colour, one hard horizon line, geometric type, and no
- * glitch. Optimistic and restrained, because this page is read while someone is
- * deciding whether to let work leave their machine.
+ * The screen is the TUI: one monospace grid, an author column down the left, box
+ * rules between sections, glyphs for state, and key hints along the bottom. No
+ * cards, no corner radii, no shadows, nothing that says "web app". If a person
+ * knows `pied tui`, they already know this page, and the two surfaces can be
+ * checked against each other by looking.
  *
- * Six accents, one meaning each, and nothing borrows another's:
+ * City pop is in the colour and nowhere else: the rules are drawn in `─` and
+ * given an evening-sky gradient, the background carries a trace of sunset at the
+ * bottom edge, and the six accents come off those sleeves. One meaning each, and
+ * nothing borrows another's:
  *   aqua   the machine is working   (tool calls, running, a diff hunk)
  *   palm   it ended well            (answers, ok, an added line)
  *   amber  your turn                (questions, gates, anything waiting on you)
  *   coral  it went wrong            (errors, refusals, a removed line)
- *   haze   background fact          (state changes, thinking)
+ *   haze   background fact          (state changes, thinking, rules)
  *   cream  something was said       (plain speech)
  *
- * The signature is the horizon under the header. It is not decoration: its
- * colour is whether anything is waiting on you, so the one question this page
- * exists to answer is legible before a single word is read. The count is in the
- * header as text too, because a line of colour cannot be the only place it lives.
+ * The rule under the header is the horizon: sea when nothing waits, sunset when
+ * something does. The count is in the header as text as well, because a line of
+ * colour cannot be the only place it lives.
  */
 
 :root {
   --night: #0b1026;
-  --dusk: #141c3a;
-  --deep: #1c2749;
   --line: #2b3a66;
   --cream: #f6ecdc;
-  --haze: #93a4c9;
+  --haze: #8fa3c6;
   --aqua: #4fd6cc;
   --palm: #86d38a;
   --amber: #f9c45c;
   --coral: #ff7d68;
-  /* Sunset magenta. Gradients only — it carries no meaning, so nothing is ever
-     coloured by it, and it is the band between the amber and the deep blue that
-     makes the sky read as a sky rather than as a fade. */
+  /* Gradients only. It carries no meaning, so nothing is ever coloured by it —
+     it is the band between amber and deep blue that makes a sky read as a sky. */
   --rose: #f2789f;
 
-  --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
-  /* Geometric humanist, the type on those sleeves. Falls back through what
-     Windows, macOS and Linux each actually ship before reaching the generic. */
-  --sans: "Avenir Next", Avenir, "Futura", "Century Gothic", "URW Gothic",
-    "Trebuchet MS", ui-sans-serif, system-ui, sans-serif;
-
-  --gap: 14px;
-  --radius: 7px;
+  /* One family, everywhere. A proportional face in one place and a monospace in
+     another is what made the old page a web app with a terminal's colours. */
+  --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", "Consolas",
+    "DejaVu Sans Mono", monospace;
+  /* The author column, in characters rather than pixels — the terminal's own
+     AUTHOR_WIDTH, so the two line up at the same place. */
+  --gutter: 14ch;
 }
 
 * { box-sizing: border-box; }
 
 html, body, #root { height: 100%; }
 
-/*
- * The sky is the background, not a stripe in it.
- *
- * A dark navy page with coloured accents is a 2020s dark theme; those sleeves
- * put half the frame into an evening sky and let everything else sit against it.
- * So the light comes up from the bottom edge — amber near the horizon, rose above
- * it, deep indigo overhead — and the page is read against that rather than
- * against black. Fixed, so scrolling the conversation does not drag the sky
- * with it.
- */
 body {
   margin: 0;
   color: var(--cream);
-  font: 14.5px/1.6 var(--sans);
+  font: 13.5px/1.62 var(--mono);
+  /* Near enough to a single colour to read as a console, with the sunset only
+     just present along the bottom edge. */
   background:
-    radial-gradient(126% 58% at 50% 114%, rgba(249, 196, 92, 0.24), transparent 56%),
-    radial-gradient(114% 52% at 64% 110%, rgba(255, 125, 104, 0.28), transparent 58%),
-    radial-gradient(102% 48% at 24% 106%, rgba(242, 120, 159, 0.24), transparent 60%),
-    linear-gradient(#060a1a 0%, var(--night) 34%, #17204a 100%);
+    radial-gradient(120% 44% at 50% 112%, rgba(249, 196, 92, 0.1), transparent 60%),
+    radial-gradient(108% 40% at 66% 108%, rgba(255, 125, 104, 0.12), transparent 62%),
+    radial-gradient(96% 38% at 22% 106%, rgba(242, 120, 159, 0.1), transparent 64%),
+    var(--night);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
 
 ::selection { background: var(--amber); color: #241806; }
 
-/*
- * Left alone, Chrome draws a light-grey scrollbar over a night sky.
- *
- * The standard properties only, on every scroller rather than on `body` — the
- * panes inside the overlay are their own scroll containers, and `::-webkit-`
- * rules alongside these two made Chrome fall back to its own thumb instead of
- * either.
- */
 *, ::before, ::after {
   scrollbar-color: #2f4468 transparent;
   scrollbar-width: thin;
 }
 
-/* ─────────────────────────────────────────────────────── shell
-
-   One column, full height. The conversation scrolls; the header, the gates and
-   the composer do not — the same arrangement the terminal has, and for the same
-   reason: what needs a decision must not scroll away while agents talk. */
+/* ─────────────────────────────────────────────────────────── shell */
 
 .app {
   height: 100%;
-  max-width: 1080px;
+  max-width: 108ch;
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 2ch;
   display: flex;
   flex-direction: column;
 }
@@ -107,550 +85,344 @@ body {
 .top {
   display: flex;
   align-items: baseline;
-  gap: 18px;
-  padding: 26px 2px 14px;
+  gap: 2ch;
+  padding: 1.4em 0 0.5em;
+  white-space: nowrap;
 }
 
-/*
- * Chrome lettering, italic, tracked wide.
- *
- * The first thing on one of those sleeves is the type, and it is almost never
- * flat: a vertical highlight across the middle of the letterform, leaning
- * forward. Rendered as a background gradient clipped to the glyphs, with the
- * fill left as a colour so a browser that ignores the clip shows cream text
- * instead of nothing at all.
- */
 .wordmark {
-  font-size: 17px;
-  font-weight: 500;
-  font-style: italic;
-  letter-spacing: 0.44em;
-  text-transform: uppercase;
+  font-size: 1em;
+  font-weight: 700;
+  letter-spacing: 0.24em;
   margin: 0;
-  color: var(--cream);
-  background: linear-gradient(
-    176deg,
-    #ffffff 0%,
-    var(--cream) 34%,
-    #a9bade 52%,
-    var(--cream) 66%,
-    #dfe8f7 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
 }
 
-.counts { color: var(--haze); font-variant-numeric: tabular-nums; }
+.counts { color: var(--haze); overflow: hidden; text-overflow: ellipsis; }
 .counts .waiting { color: var(--amber); }
 .counts .queued { color: var(--aqua); }
-.counts b { font-weight: 600; }
-
-.link {
-  color: var(--haze);
-  background: none;
-  border: 0;
-  padding: 4px 2px;
-  font: inherit;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  font-size: 11px;
-  cursor: pointer;
-}
-.link:hover, .link:focus-visible { color: var(--cream); }
-.link[aria-pressed='true'] { color: var(--aqua); }
 
 .spacer { flex: 1; }
 
 /*
- * The horizon, with its reflection under it.
+ * A rule drawn in `─`, the way the terminal draws it.
  *
- * Sea when nothing is waiting, sunset when something is. The second line is the
- * water: those paintings are half sky and half the sky again, upside down and
- * softer, and one line alone was a divider rather than a horizon.
+ * A border is a line; this is the same character the other surface uses, clipped
+ * to whatever width the window happens to be. The gradient is what makes it the
+ * horizon rather than a divider — and `background-clip: text` puts the sky into
+ * the glyphs themselves.
  */
-.horizon {
-  /* Tall enough to hold the water. The reflection used to be drawn into the
-     conversation below it and crossed the first line of text. */
-  position: relative;
-  height: 11px;
+.rule {
   flex: none;
-  background: none;
-  transition: none;
+  overflow: hidden;
+  white-space: nowrap;
+  user-select: none;
+  color: var(--line);
+  letter-spacing: -0.06em;
 }
-.horizon::before,
-.horizon::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 3px;
+
+.rule.horizon {
   background: linear-gradient(
     90deg,
-    transparent 0,
-    var(--aqua) 9%,
-    #c8f6f0 50%,
-    var(--aqua) 91%,
-    transparent 100%
+    var(--aqua) 0,
+    #c8f6f0 46%,
+    var(--aqua) 78%,
+    rgba(79, 214, 204, 0.25) 100%
   );
-  transition: background 500ms ease, box-shadow 500ms ease;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
-.horizon::before {
-  top: 0;
-  /* The glow, and then the sky's own colour thrown downward — the conversation
-     scrolls under this line and its clipped first row used to end in a hard cut
-     a couple of pixels below it. */
-  box-shadow: 0 0 26px rgba(79, 214, 204, 0.42), 0 11px 16px -5px #070c1e;
-}
-.horizon::after {
-  top: 8px;
-  height: 2px;
-  opacity: 0.3;
-  filter: blur(1.6px);
-}
-.horizon.waiting::before,
-.horizon.waiting::after {
+.rule.horizon.waiting {
   background: linear-gradient(
     90deg,
-    transparent 0,
-    var(--rose) 8%,
-    var(--coral) 38%,
-    var(--amber) 68%,
-    #ffe4ad 92%,
-    transparent 100%
+    var(--rose) 0,
+    var(--coral) 26%,
+    var(--amber) 62%,
+    #ffe4ad 84%,
+    rgba(249, 196, 92, 0.25) 100%
   );
+  -webkit-background-clip: text;
+  background-clip: text;
 }
-.horizon.waiting::before {
-  box-shadow: 0 0 28px rgba(249, 196, 92, 0.5), 0 11px 16px -5px #070c1e;
+.rule.horizon.down { background: none; color: var(--line); }
+
+/* `── needs you · 2 ───────────` — the label sits inside the rule. */
+.section {
+  display: flex;
+  align-items: baseline;
+  gap: 1ch;
+  flex: none;
+  color: var(--amber);
+  padding-top: 0.4em;
+  white-space: nowrap;
+  user-select: none;
 }
-.horizon.down::before,
-.horizon.down::after {
-  background: var(--line);
-  box-shadow: none;
-}
-.horizon.down::after { opacity: 0.12; }
+.section .lead, .section .fill { color: var(--amber); letter-spacing: -0.06em; }
+.section .fill { flex: 1; overflow: hidden; opacity: 0.5; }
 
 /* ─────────────────────────────────────────────────────── conversation */
 
 .feed {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 20px 2px 8px;
+  padding: 0.6em 0;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 2px;
-  /* Bottom-aligned like the terminal's: a short conversation sits above the
-     composer instead of leaving a hole between the newest line and the input. */
-  min-height: 0;
 }
 
-/* author | body, so every speaker lines up down the left edge. */
+/* author | body. Every speaker lands on the same column, as in the terminal. */
 .say {
   display: grid;
-  grid-template-columns: 116px 1fr;
-  gap: 12px;
-  padding: 3px 0;
+  grid-template-columns: var(--gutter) 1fr;
+  gap: 0 1ch;
   align-items: baseline;
 }
 .who {
   color: var(--haze);
-  font-size: 11.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   text-align: right;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: none;
 }
 .who.you { color: var(--aqua); }
 .who.plan { color: var(--amber); }
 .what { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
-.what strong { font-weight: 600; color: #fffaf2; }
-.what code {
-  font-family: var(--mono);
-  font-size: 0.88em;
-  color: var(--aqua);
-  background: rgba(79, 214, 204, 0.09);
-  border-radius: 3px;
-  padding: 0 4px;
-}
+.what strong { font-weight: 700; color: #fffaf2; }
+.what code { color: var(--aqua); }
 .say.note .what { color: var(--haze); }
 .say.note.ok .what { color: var(--palm); }
 .say.note.bad .what { color: var(--coral); }
 .say.note.attention .what { color: var(--amber); }
 
-.elided {
-  color: var(--haze);
-  font-size: 12.5px;
-  margin: 0 0 10px;
-  padding-left: 128px;
-}
-.elided code { color: var(--cream); }
+.elided { color: var(--haze); margin: 0 0 0.6em; padding-left: calc(var(--gutter) + 1ch); }
 
-.feed .empty {
-  color: var(--haze);
-  padding: 40px 2px;
-  max-width: 46ch;
-}
-.feed .empty p { margin: 0 0 8px; }
+.feed .empty { color: var(--haze); padding: 1.6em 0 1.6em calc(var(--gutter) + 1ch); }
+.feed .empty p { margin: 0 0 0.4em; max-width: 62ch; }
 
-/* ─────────────────────────────────────────────────────── gates
+/* ─────────────────────────────────────────────────────────── gates
 
-   Pinned under their own rule rather than left inline, because inline the one
-   thing that needed a decision looked exactly like everything the agents
-   happened to say — and scrolled off as they said more. */
+   Not cards. The terminal draws a gate as the same author column and an indented
+   body, pinned under its own rule — a bordered box here and a text block there
+   would be two products again. */
 
-.needs-you { padding-top: 6px; }
+.gates { flex: none; overflow-y: auto; max-height: 44vh; padding: 0.4em 0 0; }
 
-/*
- * A set of rules, the way a printed sleeve does it.
- *
- * Four hairlines rather than one: a single line is a divider on any website ever
- * made, and a stack of them is the device that was actually used to head a
- * section in that decade's print. Faded to the right so it reads as ruling
- * rather than as a table.
- */
-.rule {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--amber);
-  font-size: 11px;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  padding-bottom: 12px;
-}
-.rule::after {
-  content: '';
-  flex: 1;
-  height: 9px;
-  background: repeating-linear-gradient(
-    180deg,
-    currentColor 0 1px,
-    transparent 1px 3px
-  );
-  opacity: 0.55;
-  mask-image: linear-gradient(90deg, #000 0, transparent 92%);
-  -webkit-mask-image: linear-gradient(90deg, #000 0, transparent 92%);
-}
-
-.gates { display: flex; flex-direction: column; gap: 12px; max-height: 42vh; overflow-y: auto; }
-
-/*
- * A gate, laid out like a track on a sleeve: its number in the margin, the
- * credit line above the title.
- *
- * The number is not decoration — gates queue oldest first and are answered in
- * that order, so it is the position in the queue. The colour block across the top
- * replaces the left-hand stripe every card component has: on a sleeve the block
- * of flat colour is the frame, not a rule beside it.
- */
 .gate {
-  position: relative;
   display: grid;
-  grid-template-columns: 30px 1fr;
-  gap: 0 14px;
-  background: linear-gradient(180deg, rgba(28, 39, 73, 0.92), rgba(20, 28, 58, 0.92));
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 15px 16px 14px;
-  overflow: hidden;
+  grid-template-columns: var(--gutter) 1fr;
+  gap: 0 1ch;
+  padding-bottom: 0.7em;
 }
-.gate::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 3px;
-  background: linear-gradient(90deg, var(--amber), var(--rose) 78%, transparent);
-}
-.gate.irreversible::before {
-  background: linear-gradient(90deg, var(--coral), var(--rose) 72%, transparent);
-}
-
-.gate .track {
-  grid-row: 1 / span 20;
-  font-size: 21px;
-  font-weight: 500;
-  font-style: italic;
-  line-height: 1;
-  color: var(--amber);
-  font-variant-numeric: tabular-nums;
-  padding-top: 1px;
-}
-.gate.irreversible .track { color: var(--coral); }
-
-.gate > *:not(.track) { grid-column: 2; }
-.gate h2 {
-  margin: 0 0 4px;
-  font-size: 15px;
-  font-weight: 600;
-}
-.gate .from {
-  color: var(--haze);
-  font-size: 10.5px;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  margin: 0 0 6px;
-}
-.gate p { margin: 0 0 8px; }
-.gate p:last-child { margin-bottom: 0; }
+.gate > *:not(.who) { grid-column: 2; }
+.gate .headline { margin: 0; font-weight: 700; font-size: 1em; }
+.gate p { margin: 0; }
+.gate .fine { color: var(--haze); }
 .gate .verdict.ok { color: var(--palm); }
-.gate .verdict.bad { color: var(--coral); font-weight: 600; }
+.gate .verdict.bad { color: var(--coral); font-weight: 700; }
 .gate .verdict.unknown { color: var(--haze); }
-.gate .fine { color: var(--haze); font-size: 13px; }
 
-.tasks, .files, .findings {
-  margin: 8px 0;
-  padding-left: 16px;
-  font-size: 13px;
-}
-.files, .tasks { font-family: var(--mono); }
-.findings { color: var(--coral); }
-.tasks .provider { color: var(--haze); font-family: var(--sans); }
+/* `•` and two spaces, so a list is a list without a bullet glyph of its own. */
+.lines { list-style: none; margin: 0; padding: 0; }
+.lines li::before { content: '· '; color: var(--haze); }
+.lines.bad li { color: var(--coral); }
+.lines .dim { color: var(--haze); }
 
-.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
-.row.tight { margin-top: 6px; }
-.row.space { justify-content: space-between; margin-top: 0; }
+.row { display: flex; gap: 1ch; align-items: baseline; flex-wrap: wrap; }
+.row.keys { padding-top: 0.2em; }
 
 /* ─────────────────────────────────────────────────────── composer */
 
 .composer {
-  display: flex;
-  gap: 8px;
-  padding: 12px 0 22px;
+  flex: none;
+  display: grid;
+  grid-template-columns: var(--gutter) 1fr;
+  gap: 0 1ch;
+  align-items: baseline;
+  padding: 0.5em 0 0;
 }
-.composer input { flex: 1; }
-.composer .hint {
-  color: var(--haze);
-  font-size: 11.5px;
-  padding: 0 2px 8px;
-}
-
-/* ─────────────────────────────────────────────────────── controls */
-
-input, textarea {
-  background: rgba(8, 16, 34, 0.72);
+.composer .prompt { color: var(--aqua); text-align: right; user-select: none; }
+.composer input {
+  grid-column: 2;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
   color: var(--cream);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 10px 13px;
   font: inherit;
-  min-width: 0;
 }
-input::placeholder { color: var(--haze); opacity: 0.75; }
-input:focus-visible, textarea:focus-visible {
-  outline: none;
-  border-color: var(--aqua);
-  box-shadow: 0 0 0 3px rgba(82, 212, 200, 0.18);
+.composer input::placeholder { color: var(--haze); opacity: 0.7; }
+.composer input:focus { outline: none; }
+
+/* The key hints, along the bottom, exactly like the other surface. */
+.hints {
+  flex: none;
+  color: var(--haze);
+  padding: 0.3em 0 1.1em calc(var(--gutter) + 1ch);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
 }
+.hints b { color: var(--cream); font-weight: 400; }
+
+/* ─────────────────────────────────────────────────────── controls
+
+   A button is text in brackets, and choosing it inverts — which is what a
+   selection looks like in a terminal and what every one of these already does
+   when a keyboard drives it. */
 
 button {
-  background: transparent;
-  color: var(--cream);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 9px 15px;
+  background: none;
+  border: 0;
+  padding: 0;
   font: inherit;
-  letter-spacing: 0.02em;
+  color: var(--cream);
   cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
 }
-button:hover { border-color: var(--haze); }
-button:focus-visible {
+button::before { content: '['; color: var(--haze); }
+button::after { content: ']'; color: var(--haze); }
+button:hover, button:focus-visible {
   outline: none;
-  border-color: var(--aqua);
-  box-shadow: 0 0 0 3px rgba(82, 212, 200, 0.18);
+  background: var(--cream);
+  color: var(--night);
 }
+button:hover::before, button:hover::after,
+button:focus-visible::before, button:focus-visible::after { color: var(--night); }
 
-/* Amber is a person deciding; coral is a decision that cannot be taken back. */
-button.decide {
-  background: var(--amber);
-  border-color: var(--amber);
-  color: #24180a;
-  font-weight: 600;
-}
-button.decide:hover { background: #ffcf76; border-color: #ffcf76; }
-button.irreversible {
-  background: var(--coral);
-  border-color: var(--coral);
-  color: #2b1009;
-  font-weight: 600;
-}
-button.irreversible:hover { background: #ff9384; border-color: #ff9384; }
-button.send {
-  border-color: var(--aqua);
-  color: var(--aqua);
-}
-button.send:hover { background: rgba(82, 212, 200, 0.12); }
+button.decide { color: var(--amber); }
+button.decide:hover, button.decide:focus-visible { background: var(--amber); color: #241806; }
+button.irreversible { color: var(--coral); }
+button.irreversible:hover, button.irreversible:focus-visible { background: var(--coral); color: #2b1009; }
+button.plain { color: var(--haze); }
+
+/* The header's own affordances read as labels rather than as controls. */
+button.link { color: var(--haze); letter-spacing: 0.06em; }
+button.link::before, button.link::after { content: none; }
+button.link:hover, button.link:focus-visible { background: none; color: var(--cream); }
+button.link[aria-pressed='true'] { color: var(--aqua); }
 
 .banner {
-  border: 1px solid var(--coral);
-  border-left-width: 3px;
-  border-radius: var(--radius);
-  background: rgba(255, 127, 110, 0.09);
+  flex: none;
   color: var(--coral);
-  padding: 10px 14px;
-  margin: 10px 0 0;
+  padding-left: calc(var(--gutter) + 1ch);
 }
+.banner::before { content: '! '; }
 
-/* ─────────────────────────────────────────────────────── overlays */
+/* ─────────────────────────────────────────────────────── overlays
+
+   A full-screen panel rather than a floating dialog: the terminal replaces the
+   screen when you open the agent list, and a shadowed sheet hovering over a
+   dimmed page is the web idiom this is meant to avoid. */
 
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(4, 9, 20, 0.72);
+  background: var(--night);
   display: flex;
-  align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 0 2ch;
   z-index: 10;
 }
 .panel {
-  background: var(--dusk);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
-  width: min(1020px, 100%);
-  max-height: 86vh;
+  width: min(108ch, 100%);
   display: flex;
   flex-direction: column;
-  padding: 16px 18px;
+  min-height: 0;
 }
-.panel > header { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.panel > header {
+  display: flex;
+  align-items: baseline;
+  gap: 2ch;
+  padding: 1.4em 0 0.5em;
+}
 .panel h1 {
   margin: 0;
-  font-size: 12px;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--haze);
-  font-weight: 600;
+  font-size: 1em;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: var(--cream);
 }
 
-/* Two panes, like the terminal's agent list: which agents exist on the left,
-   what the selected one is doing on the right. */
-.panes { display: grid; grid-template-columns: minmax(200px, 300px) 1fr; gap: 0; min-height: 0; flex: 1; }
-.panes > .list { overflow-y: auto; padding: 12px 12px 12px 0; border-right: 1px solid var(--line); }
-.panes > .detail { overflow-y: auto; padding: 12px 0 12px 18px; min-width: 0; }
+/* Two panes, like the terminal's agent list. */
+.panes { display: grid; grid-template-columns: minmax(24ch, 34ch) 1fr; min-height: 0; flex: 1; }
+.panes > .list { overflow-y: auto; padding: 0.6em 2ch 0.6em 0; }
+.panes > .detail { overflow-y: auto; padding: 0.6em 0 0.6em 2ch; min-width: 0; }
+.panes > .detail { border-left: 1px solid var(--line); }
 
 .pick {
   display: flex;
-  align-items: center;
-  gap: 9px;
+  align-items: baseline;
+  gap: 1ch;
   width: 100%;
   text-align: left;
-  border: 0;
-  border-radius: 6px;
-  padding: 8px 10px;
   color: var(--cream);
-  margin-bottom: 2px;
 }
-.pick:hover { background: var(--deep); border-color: transparent; }
-.pick[aria-current='true'] { background: var(--deep); }
+.pick::before, .pick::after { content: none; }
+.pick:hover, .pick:focus-visible { background: none; color: var(--cream); }
+.pick .glyph { flex: none; width: 1ch; }
+.pick .cursor { flex: none; width: 1ch; color: var(--aqua); }
 .pick .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pick .kind {
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--amber);
-}
-.pick .badge {
-  background: var(--amber);
-  color: #24180a;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 0 6px;
-}
+.pick .kind { color: var(--amber); flex: none; }
+.pick .count { color: var(--amber); flex: none; }
+.pick[aria-current='true'] .name { color: var(--cream); font-weight: 700; }
+.pick:hover .name, .pick:focus-visible .name { text-decoration: underline; }
 
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--haze); flex: none; }
-.dot.state-RUNNING, .dot.state-REVALIDATING, .dot.state-PUBLISHING, .dot.state-PROVISIONING { background: var(--aqua); }
-.dot.state-BLOCKED_ON_USER, .dot.state-AWAITING_APPROVAL, .dot.state-NEEDS_REBASE { background: var(--amber); }
-.dot.state-PUBLISHED, .dot.state-COMPLETED { background: var(--palm); }
-.dot.state-FAILED, .dot.state-ORPHANED { background: var(--coral); }
-/* IDLE and PARKED keep the muted default: nothing is running and nobody is
-   being waited on. Amber here would put a prompt next to a conversation that
-   has no question in it. */
+.glyph.working { color: var(--aqua); }
+.glyph.needsYou { color: var(--amber); }
+.glyph.ok { color: var(--palm); }
+.glyph.bad { color: var(--coral); }
+.glyph.muted { color: var(--haze); }
 
-.detail h2 { margin: 0; font-size: 15px; }
-.detail .meta {
-  color: var(--haze);
-  font-size: 11.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  margin: 3px 0 12px;
-}
-.detail .doing { margin: 0 0 12px; }
+.detail h2 { margin: 0; font-size: 1em; font-weight: 700; }
+.detail .meta { color: var(--haze); margin: 0 0 0.8em; }
+.detail .doing { margin: 0 0 0.8em; }
+.detail p { margin: 0; }
 .eyebrow {
   color: var(--haze);
-  font-size: 10.5px;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  margin: 16px 0 6px;
+  margin: 1em 0 0.2em;
+  user-select: none;
 }
+.eyebrow::before { content: '── '; letter-spacing: -0.06em; }
 
-/* ─────────────────────────────────────────────────────── log, diff, system */
+/* ─────────────────────────────────────────────── log, diff, checks */
 
-.log { font-family: var(--mono); font-size: 12.5px; }
-.line { padding: 1px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log { white-space: pre-wrap; }
+.line { overflow-wrap: anywhere; }
 .line.text { color: var(--cream); }
-.line.thinking { color: var(--haze); font-style: italic; }
+.line.thinking { color: var(--haze); }
 .line.tool { color: var(--aqua); }
 .line.state { color: var(--haze); }
 .line.ask { color: var(--amber); }
 .line.answer { color: var(--palm); }
 .line.error { color: var(--coral); }
-.line.denied { color: var(--coral); font-weight: 600; }
+.line.denied { color: var(--coral); font-weight: 700; }
 
-.diff { overflow: auto; font-family: var(--mono); font-size: 12.5px; margin: 12px 0 0; }
+.diff { overflow: auto; margin: 0.6em 0 0; }
 .diff .add { color: var(--palm); }
 .diff .del { color: var(--coral); }
 .diff .hunk { color: var(--aqua); }
 
 .checks { list-style: none; margin: 0; padding: 0; }
-.checks li {
-  border: 1px solid var(--line);
-  border-left-width: 3px;
-  border-radius: 6px;
-  background: var(--deep);
-  padding: 9px 12px;
-  margin-bottom: 6px;
-  font-size: 13.5px;
-}
-.checks li.warn { border-left-color: var(--amber); }
-.checks li.bad { border-left-color: var(--coral); }
-.checks .tag {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--haze);
-  margin-right: 6px;
-}
+.checks li { padding: 0.15em 0; }
+.checks li .tag { color: var(--haze); }
 .checks li.warn .tag { color: var(--amber); }
 .checks li.bad .tag { color: var(--coral); }
-.checks .why { color: var(--haze); font-size: 12.5px; margin-top: 3px; }
-.checks code {
-  font-family: var(--mono);
-  background: rgba(8, 16, 34, 0.7);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 6px;
-  color: var(--cream);
-}
+.checks .why { color: var(--haze); padding-left: 2ch; }
+.checks code { color: var(--cream); }
 
 .muted { color: var(--haze); }
-code { font-family: var(--mono); }
 
-/* ─────────────────────────────────────────────────────── narrow and quiet */
+/* ─────────────────────────────────────────────── narrow and quiet */
 
-@media (max-width: 700px) {
-  .app { padding: 0 14px; }
-  .say { grid-template-columns: 1fr; gap: 0; }
-  .who { text-align: left; }
+@media (max-width: 78ch) {
+  :root { --gutter: 9ch; }
+  .app, .overlay { padding: 0 1ch; }
   .panes { grid-template-columns: 1fr; }
-  .panes > .list { border-right: 0; border-bottom: 1px solid var(--line); padding-right: 0; max-height: 30vh; }
-  .panes > .detail { padding-left: 0; }
+  .panes > .list { max-height: 34vh; padding-right: 0; }
+  .panes > .detail { border-left: 0; border-top: 1px solid var(--line); padding-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

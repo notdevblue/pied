@@ -452,17 +452,27 @@ packages/
   header turns from sea to sunset when anything is waiting on a person, which is
   the one question the page exists to answer; the count is in the header as text
   as well, because a line of colour cannot be the only place it lives.
-- **The sky is the background, not a stripe in it.** A dark navy page with
-  coloured accents is a 2020s dark theme, and the first attempt at this was
-  exactly that. Those sleeves put half the frame into an evening sky and set
-  everything else against it, so the light comes up from the bottom edge and the
-  page is read against that rather than against black. The rest of the period
-  signals are load-bearing in the same way: the horizon has its reflection under
-  it (one line alone is a divider), section heads use a stack of four hairlines
-  rather than one rule, the wordmark is chrome lettering clipped to the glyphs
-  with a cream fill left underneath for anything that ignores the clip, and a gate
-  carries its queue position as a track number — which is real information, since
-  gates are answered oldest first.
+- **The browser is the terminal, in the browser. The palette is the only thing
+  that is not.** One monospace grid, the author column at the terminal's own
+  `AUTHOR_WIDTH` (`14ch`, so the two line up at the same place), rules drawn in
+  `─`, `STATE_LOOK`'s glyphs, buttons that are words in brackets which invert on
+  hover the way a terminal selection does, key hints along the bottom, and
+  overlays that replace the screen rather than floating over a dimmed one. No
+  cards, no corner radii, no shadows. Someone who knows `pied tui` already knows
+  the page, and the two can be checked against each other by looking.
+  Two earlier attempts got this backwards and are worth not repeating: a dark navy
+  page with accent colours (a 2020s dark theme wearing the palette), and then a
+  sunset filling the background behind web cards (the same page, better lit).
+  City pop is in the colour and nowhere else — the rules carry an evening-sky
+  gradient through `background-clip: text` on the `─` glyphs themselves, and the
+  background holds only a trace of sunset at the bottom edge, because a console
+  is very nearly one flat colour.
+- **`STATE_LOOK` is in `@pied/shared`.** The browser used to draw a coloured dot
+  where the terminal drew a glyph, so one state had two appearances that could not
+  be checked against each other — and a dot cannot say which of `?` and `!` it is
+  standing in for. `StateTone` is the semantic category each surface maps to its
+  own colour; it is deliberately a different type from a feed entry's `Tone`,
+  which answers a different question about a different thing.
 - **The feed renders `**bold**` and `` `code` `` and nothing else.** Models answer
   in markdown, so leaving it raw put `**like this**` in the middle of a sentence
   somebody was reading. A parser is a dependency and a sanitising problem for two

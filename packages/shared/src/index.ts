@@ -1,5 +1,12 @@
-export type { AgentState } from './state.js';
-export { AGENT_STATES, ALLOWED_TRANSITIONS, PARKABLE, TERMINAL_STATES, canTransition } from './state.js';
+export type { AgentState, StateTone } from './state.js';
+export {
+  AGENT_STATES,
+  ALLOWED_TRANSITIONS,
+  PARKABLE,
+  STATE_LOOK,
+  TERMINAL_STATES,
+  canTransition,
+} from './state.js';
 
 export type {
   AgentKind,

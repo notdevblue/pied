@@ -177,3 +177,42 @@ export const PARKABLE: readonly AgentState[] = ['RUNNING', 'BLOCKED_ON_USER', 'R
 export function canTransition(from: AgentState, to: AgentState): boolean {
   return ALLOWED_TRANSITIONS[from].includes(to);
 }
+
+/**
+ * One glyph per state, and which tone it belongs to.
+ *
+ * Here rather than in the terminal because both surfaces draw it now. The browser
+ * used to render a coloured dot, so the same state had two appearances and
+ * neither could be checked against the other — and a dot cannot say which of `?`
+ * and `!` it is standing in for.
+ *
+ * `StateTone` is the semantic category; each surface maps it to its own colour.
+ * Distinct from a feed entry's `Tone`, which answers a different question about a
+ * different thing (how a line of history reads, not what an agent is doing).
+ */
+export type StateTone = 'working' | 'needsYou' | 'ok' | 'bad' | 'muted';
+
+export const STATE_LOOK: Readonly<Record<AgentState, { glyph: string; tone: StateTone }>> = {
+  PLAN_PROPOSED: { glyph: '·', tone: 'muted' },
+  PROVISIONING: { glyph: '⋯', tone: 'working' },
+  RUNNING: { glyph: '✱', tone: 'working' },
+  BLOCKED_ON_USER: { glyph: '?', tone: 'needsYou' },
+  // Muted, and not `needsYou`: the conversation is waiting, but it is not
+  // waiting on an answer to anything. Drawing it like a question would put a
+  // prompt on screen that nothing can be typed into.
+  IDLE: { glyph: '·', tone: 'muted' },
+  READY_FOR_REVIEW: { glyph: '◍', tone: 'working' },
+  AWAITING_APPROVAL: { glyph: '!', tone: 'needsYou' },
+  PUBLISHING: { glyph: '↑', tone: 'working' },
+  PUBLISHED: { glyph: '✓', tone: 'ok' },
+  NEEDS_REBASE: { glyph: '⇄', tone: 'working' },
+  REVALIDATING: { glyph: '⟳', tone: 'working' },
+  ORPHANED: { glyph: '⚑', tone: 'needsYou' },
+  // Muted, not attention: parked is the one stopped state that is stopped
+  // because someone said so. Colouring it like an orphan would nag about a
+  // decision the user has already made.
+  PARKED: { glyph: '⏸', tone: 'muted' },
+  COMPLETED: { glyph: '✓', tone: 'muted' },
+  DISCARDED: { glyph: '✗', tone: 'muted' },
+  FAILED: { glyph: '✗', tone: 'bad' },
+};

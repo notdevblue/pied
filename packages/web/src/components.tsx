@@ -11,7 +11,14 @@ import type {
   StoredEvent,
   Summary,
 } from '@pied/shared';
-import { PARKABLE, agentLabel, agentSummary, authorLabel, renderEvent } from '@pied/shared';
+import {
+  PARKABLE,
+  STATE_LOOK,
+  agentLabel,
+  agentSummary,
+  authorLabel,
+  renderEvent,
+} from '@pied/shared';
 
 export type PluginRow = CommandResults['plugin.list']['plugins'][number];
 
@@ -23,6 +30,9 @@ export type PluginRow = CommandResults['plugin.list']['plugins'][number];
  * the middle looks like one that begins there.
  */
 const MAX_TRANSCRIPT = 200;
+
+/** Long enough to run past any window; the rule clips whatever is left over. */
+const DASHES = '─'.repeat(400);
 
 /**
  * What each gate needs answered.
@@ -41,12 +51,36 @@ export interface Decisions {
   showDiff: (agentId: string) => void;
 }
 
+/**
+ * The horizon: the same `─` the terminal rules with, carrying an evening sky.
+ *
+ * Sea when nothing is waiting, sunset when something is — the one question this
+ * page exists to answer, legible before a word is read. The header says it in
+ * words too; a line of colour cannot be the only place it lives.
+ */
 export function Horizon({ waiting, connected }: { waiting: number; connected: boolean }) {
   return (
     <div
-      className={`horizon${!connected ? ' down' : waiting > 0 ? ' waiting' : ''}`}
+      className={`rule horizon${!connected ? ' down' : waiting > 0 ? ' waiting' : ''}`}
       aria-hidden
-    />
+    >
+      {DASHES}
+    </div>
+  );
+}
+
+/** `── needs you · 2 ──────────────` */
+export function Section({ label }: { label: string }) {
+  return (
+    <p className="section">
+      <span className="lead" aria-hidden>
+        ──
+      </span>
+      <span>{label}</span>
+      <span className="fill" aria-hidden>
+        {DASHES}
+      </span>
+    </p>
   );
 }
 
@@ -54,21 +88,17 @@ export function Counts({ summary, connected }: { summary: Summary; connected: bo
   if (!connected) return <span className="counts">not connected to the daemon</span>;
   return (
     <span className="counts">
-      <b>{summary.running}</b> running
+      {summary.running} running
       {summary.queued > 0 && (
         <>
           {' · '}
-          <span className="queued">
-            <b>{summary.queued}</b> queued
-          </span>
+          <span className="queued">{summary.queued} queued</span>
         </>
       )}
       {summary.waiting > 0 && (
         <>
           {' · '}
-          <span className="waiting">
-            <b>{summary.waiting}</b> waiting on you
-          </span>
+          <span className="waiting">{summary.waiting} waiting on you</span>
         </>
       )}
     </span>
@@ -147,50 +177,24 @@ function Empty() {
         every message continues the same conversation, and it proposes a plan when you agree on
         one.
       </p>
-      <p>
-        This page and the CLI drive the same daemon — start work in either and it shows up in both.
-      </p>
+      <p>This page and the CLI drive the same daemon — start work in either and it shows up in both.</p>
     </div>
   );
 }
 
-/**
- * Where this gate sits in the queue.
- *
- * Gates are answered oldest first — that is the only order that does not strand
- * one at the top forever — so the number is the position, not an ornament.
- */
-function Track({ n }: { n: number }) {
-  return (
-    <span className="track" aria-hidden>
-      {n}
-    </span>
-  );
-}
-
-export function GateCard({
-  gate,
-  index,
-  decide,
-}: {
-  gate: Gate;
-  index: number;
-  decide: Decisions;
-}) {
+export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
   switch (gate.kind) {
     case 'question':
-      return <QuestionCard gate={gate} index={index} decide={decide} />;
+      return <QuestionCard gate={gate} decide={decide} />;
     case 'permission':
       return (
         <section className="gate">
-          <Track n={index} />
-          <p className="from">{authorLabel(gate.author)} · permission</p>
-          <h2>{gate.detail}</h2>
+          <Who author={gate.author} />
+          <p className="headline">? {gate.detail}</p>
           <p className="fine">
-            This is the one tool that can reach outside the workspace, so whoever answers is the
-            boundary.
+            The one tool that can reach outside the workspace, so whoever answers is the boundary.
           </p>
-          <div className="row">
+          <div className="row keys">
             <button
               className="decide"
               onClick={() => decide.respondTool(gate.agentId, gate.requestId, 'approve')}
@@ -206,20 +210,19 @@ export function GateCard({
     case 'plan':
       return (
         <section className="gate">
-          <Track n={index} />
-          <p className="from">plan</p>
-          <h2>
+          <Who author={gate.author} />
+          <p className="headline">
             {gate.tasks.length} task{gate.tasks.length === 1 ? '' : 's'} proposed
-          </h2>
-          <ul className="tasks">
+          </p>
+          <ul className="lines">
             {gate.tasks.map((t) => (
               <li key={t.taskId}>
-                {t.title} <span className="provider">[{t.provider}]</span>
+                {t.title} <span className="dim">[{t.provider}]</span>
               </li>
             ))}
           </ul>
           <p className="fine">Each one leases a workspace and spends tokens. Nothing has started.</p>
-          <div className="row">
+          <div className="row keys">
             <button className="decide" onClick={() => decide.approvePlan(gate.planId)}>
               approve &amp; dispatch
             </button>
@@ -229,12 +232,11 @@ export function GateCard({
       );
     case 'publish':
       return (
-        <section className="gate irreversible">
-          <Track n={index} />
-          <p className="from">{authorLabel(gate.author)} · ready to publish</p>
-          <h2>
-            {gate.files.length} file{gate.files.length === 1 ? '' : 's'} changed
-          </h2>
+        <section className="gate">
+          <Who author={gate.author} />
+          <p className="headline">
+            ready to publish — {gate.files.length} file{gate.files.length === 1 ? '' : 's'}
+          </p>
           {/* Approving is the one irreversible thing on this page. "the project's
               own build passes" and "nobody ever tried" must not look the same at
               the moment it is clicked. */}
@@ -244,19 +246,19 @@ export function GateCard({
             }`}
           >
             {gate.validation === undefined
-              ? 'Unverified — this task named no check to run.'
+              ? 'unverified — this task named no check to run'
               : gate.validation.ok
-                ? `Verified — ${gate.validation.command} passed.`
-                : `Did not pass — ${gate.validation.command}.`}
+                ? `verified — ${gate.validation.command} passed`
+                : `DID NOT PASS — ${gate.validation.command}`}
           </p>
           {gate.findings.length > 0 && (
-            <ul className="findings">
+            <ul className="lines bad">
               {gate.findings.map((f, i) => (
                 <li key={i}>{f}</li>
               ))}
             </ul>
           )}
-          <ul className="files">
+          <ul className="lines">
             {gate.files.map((f) => (
               <li key={f}>{f}</li>
             ))}
@@ -265,9 +267,11 @@ export function GateCard({
             Nothing has been pushed. The agent was blocked from publishing on its own; this is the
             only way the change leaves your machine.
           </p>
-          <div className="row">
+          <div className="row keys">
             <button onClick={() => decide.showDiff(gate.agentId)}>view diff</button>
-            <button onClick={() => decide.discard(gate.agentId)}>discard</button>
+            <button className="plain" onClick={() => decide.discard(gate.agentId)}>
+              discard
+            </button>
             <button className="irreversible" onClick={() => decide.approvePublish(gate.agentId)}>
               approve publish
             </button>
@@ -276,17 +280,16 @@ export function GateCard({
       );
     case 'outbound':
       return (
-        <section className="gate irreversible">
-          <Track n={index} />
-          <p className="from">{authorLabel(gate.author)} · sends off this machine</p>
-          <h2>{gate.title}</h2>
+        <section className="gate">
+          <Who author={gate.author} />
+          <p className="headline">{gate.title}</p>
           <p>{gate.detail}</p>
           {gate.outboundTo !== undefined && (
             <p className="fine">
-              This sends to <code>{gate.outboundTo}</code>. Nothing has been sent yet.
+              This sends to {gate.outboundTo}. Nothing has been sent yet.
             </p>
           )}
-          <div className="row">
+          <div className="row keys">
             <button
               className="irreversible"
               onClick={() => decide.resolveApproval(gate.approvalId, 'approve')}
@@ -300,23 +303,14 @@ export function GateCard({
   }
 }
 
-function QuestionCard({
-  gate,
-  index,
-  decide,
-}: {
-  gate: Gate & { kind: 'question' };
-  index: number;
-  decide: Decisions;
-}) {
+function QuestionCard({ gate, decide }: { gate: Gate & { kind: 'question' }; decide: Decisions }) {
   const [text, setText] = useState('');
   return (
     <section className="gate">
-      <Track n={index} />
-      <p className="from">{authorLabel(gate.author)} asks</p>
-      <h2>{gate.text}</h2>
+      <Who author={gate.author} />
+      <p className="headline">? {gate.text}</p>
       {gate.options.length > 0 && (
-        <div className="row tight">
+        <div className="row keys">
           {gate.options.map((o) => (
             <button key={o} onClick={() => decide.answer(gate.agentId, gate.requestId, o)}>
               {o}
@@ -325,7 +319,7 @@ function QuestionCard({
         </div>
       )}
       <form
-        className="row"
+        className="row keys"
         onSubmit={(e) => {
           e.preventDefault();
           const t = text.trim();
@@ -338,7 +332,15 @@ function QuestionCard({
           value={text}
           placeholder="your answer"
           onChange={(e) => setText(e.target.value)}
-          style={{ flex: 1 }}
+          style={{
+            flex: 1,
+            background: 'none',
+            border: 0,
+            padding: 0,
+            font: 'inherit',
+            color: 'inherit',
+            minWidth: '20ch',
+          }}
         />
         <button className="decide" type="submit">
           answer
@@ -356,13 +358,7 @@ function QuestionCard({
  * to say has to be able to say it, and the core decides whether that is a new
  * turn or a message queued behind this one.
  */
-export function Composer({
-  busy,
-  onSend,
-}: {
-  busy: boolean;
-  onSend: (text: string) => void;
-}) {
+export function Composer({ busy, onSend }: { busy: boolean; onSend: (text: string) => void }) {
   const [text, setText] = useState('');
   return (
     <form
@@ -375,6 +371,9 @@ export function Composer({
         setText('');
       }}
     >
+      <span className="prompt" aria-hidden>
+        &gt;
+      </span>
       <input
         value={text}
         placeholder={
@@ -383,21 +382,33 @@ export function Composer({
             : 'what needs doing? every message continues the same conversation'
         }
         onChange={(e) => setText(e.target.value)}
+        aria-label="say something to the orchestrator"
       />
-      <button className="send" type="submit">
-        {busy ? 'queue' : 'send'}
-      </button>
     </form>
+  );
+}
+
+/** The key hints, along the bottom, exactly like the other surface. */
+export function Hints({ children }: { children: React.ReactNode }) {
+  return <p className="hints">{children}</p>;
+}
+
+function Glyph({ state }: { state: AgentSnapshot['state'] }) {
+  const look = STATE_LOOK[state];
+  return (
+    <span className={`glyph ${look.tone}`} aria-hidden>
+      {look.glyph}
+    </span>
   );
 }
 
 /**
  * Everything the conversation deliberately leaves out.
  *
- * Two panes, like the terminal's agent list: which agents exist on the left,
- * what the highlighted one is doing on the right. A list of names and states
- * answers "which agents exist" and nothing about what any of them is doing, and
- * the second question is the one you open this for.
+ * Two panes, like the terminal's agent list: which agents exist on the left, what
+ * the highlighted one is doing on the right. A list of names and states answers
+ * "which agents exist" and nothing about what any of them is doing, and the
+ * second question is the one you open this for.
  */
 export function AgentsPanel({
   agents,
@@ -426,7 +437,15 @@ export function AgentsPanel({
     : [];
 
   return (
-    <Overlay onClose={onClose} title="agents">
+    <Overlay
+      title="agents"
+      onClose={onClose}
+      hints={
+        <>
+          <b>click</b> a row to read it · <b>esc</b> back to the conversation
+        </>
+      }
+    >
       {agents.length === 0 ? (
         <p className="muted">No agents in this project yet.</p>
       ) : (
@@ -434,24 +453,28 @@ export function AgentsPanel({
           <div className="list">
             {agents.map((a) => {
               const waiting = a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0);
+              const on = a.agentId === agent?.agentId;
               return (
                 <button
                   key={a.agentId}
                   className="pick"
-                  aria-current={a.agentId === agent?.agentId}
+                  aria-current={on}
                   // Spelled out rather than left to be assembled from the spans:
-                  // the state is a coloured dot and the count is a bare number,
-                  // so read aloud the row would otherwise be a title and nothing
-                  // about why it is worth looking at.
+                  // the state is a glyph and the count is a bare number, so read
+                  // aloud the row would otherwise be a title and nothing about
+                  // why it is worth looking at.
                   aria-label={`${agentLabel(a.spec)} — ${a.state}${
                     waiting > 0 ? `, ${waiting} waiting on you` : ''
                   }`}
                   onClick={() => onSelect(a.agentId)}
                 >
-                  <span className={`dot state-${a.state}`} aria-hidden />
+                  <span className="cursor" aria-hidden>
+                    {on ? '▸' : ' '}
+                  </span>
+                  <Glyph state={a.state} />
                   {a.kind === 'orchestrator' && <span className="kind">plan</span>}
                   <span className="name">{agentLabel(a.spec)}</span>
-                  {waiting > 0 && <span className="badge">{waiting}</span>}
+                  {waiting > 0 && <span className="count">{waiting}</span>}
                 </button>
               );
             })}
@@ -468,7 +491,7 @@ export function AgentsPanel({
               {agent.queued.length > 0 && (
                 <>
                   <p className="eyebrow">waiting to be handed over</p>
-                  <ul className="files">
+                  <ul className="lines">
                     {agent.queued.map((m) => (
                       <li key={m.messageId}>{m.text}</li>
                     ))}
@@ -484,11 +507,11 @@ export function AgentsPanel({
                 >
                   {agent.validation === undefined
                     ? agent.spec.validateCommand === undefined
-                      ? 'Unverified — this task named no check to run.'
-                      : `Not checked yet — ${agent.spec.validateCommand}.`
+                      ? 'unverified — this task named no check to run'
+                      : `not checked yet — ${agent.spec.validateCommand}`
                     : agent.validation.ok
-                      ? `Verified — ${agent.validation.command} passed.`
-                      : `Did not pass — ${agent.validation.command}.`}
+                      ? `verified — ${agent.validation.command} passed`
+                      : `DID NOT PASS — ${agent.validation.command}`}
                 </p>
               )}
 
@@ -498,7 +521,7 @@ export function AgentsPanel({
                     {agent.changedFiles.length} file{agent.changedFiles.length === 1 ? '' : 's'}{' '}
                     changed
                   </p>
-                  <ul className="files">
+                  <ul className="lines">
                     {agent.changedFiles.map((f) => (
                       <li key={f}>{f}</li>
                     ))}
@@ -511,7 +534,7 @@ export function AgentsPanel({
                   <p className="eyebrow">reviewer</p>
                   <p className="muted">{agent.review.summary}</p>
                   {agent.review.findings.length > 0 && (
-                    <ul className="findings">
+                    <ul className="lines bad">
                       {agent.review.findings.map((f, i) => (
                         <li key={i}>{f.file ? `${f.file}: ${f.detail}` : f.detail}</li>
                       ))}
@@ -528,7 +551,7 @@ export function AgentsPanel({
                 </p>
               )}
 
-              <div className="row">
+              <div className="row keys">
                 {/* Park and resume are here because the browser and the terminal
                     drive one daemon: parking in one and being unable to pick it
                     back up in the other makes an observer a different product. */}
@@ -542,7 +565,9 @@ export function AgentsPanel({
                   <button onClick={() => onDiff(agent.agentId)}>view diff</button>
                 )}
                 {agent.state !== 'PUBLISHED' && agent.state !== 'DISCARDED' && (
-                  <button onClick={() => onDiscard(agent.agentId)}>discard</button>
+                  <button className="plain" onClick={() => onDiscard(agent.agentId)}>
+                    discard
+                  </button>
                 )}
               </div>
 
@@ -581,14 +606,16 @@ function Overlay({
   children,
   onClose,
   actions,
+  hints,
 }: {
   title: string;
   children: React.ReactNode;
   onClose: () => void;
   actions?: React.ReactNode;
+  hints?: React.ReactNode;
 }) {
-  // Escape closes it, because a dialog that only closes by clicking a specific
-  // pixel is a dialog somebody gets stuck in.
+  // Escape closes it, because a screen that only leaves by clicking a specific
+  // word is a screen somebody gets stuck in.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
@@ -598,24 +625,21 @@ function Overlay({
   }, [onClose]);
 
   return (
-    <div
-      className="overlay"
-      role="dialog"
-      aria-modal
-      aria-label={title}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="overlay" role="dialog" aria-modal aria-label={title}>
       <div className="panel">
-        <header className="row space">
+        <header>
           <h1>{title}</h1>
-          <div className="row tight">
-            {actions}
-            <button onClick={onClose}>close</button>
-          </div>
+          <span className="spacer" />
+          {actions}
+          <button className="link" onClick={onClose}>
+            esc back
+          </button>
         </header>
+        <div className="rule" aria-hidden>
+          {DASHES}
+        </div>
         {children}
+        {hints !== undefined && <Hints>{hints}</Hints>}
       </div>
     </div>
   );
@@ -643,9 +667,13 @@ export function SystemPanel({
     <Overlay
       title="system"
       onClose={onClose}
-      actions={<button onClick={onRefresh}>refresh</button>}
+      actions={
+        <button className="link" onClick={onRefresh}>
+          refresh
+        </button>
+      }
     >
-      <div className="detail">
+      <div className="detail" style={{ overflowY: 'auto', paddingLeft: 0, borderLeft: 0 }}>
         <p className="eyebrow">plugins · pied plugin list</p>
         {plugins === undefined ? (
           <p className="muted">loading…</p>
@@ -653,8 +681,10 @@ export function SystemPanel({
           <ul className="checks">
             {plugins.map((p) => (
               <li key={p.id} className={p.status === 'loaded' ? '' : 'bad'}>
-                <span className="tag">{p.status === 'loaded' ? 'ok' : 'fail'}</span>
-                <strong>{p.id}</strong> <span className="muted">({p.kind})</span> {p.displayName}
+                <span className="tag">{p.status === 'loaded' ? 'ok  ' : 'fail'}</span> {p.id}{' '}
+                <span className="muted">
+                  ({p.kind}) {p.displayName}
+                </span>
                 {p.reason && <div className="why">{p.reason}</div>}
               </li>
             ))}
@@ -671,8 +701,7 @@ export function SystemPanel({
                 key={c.id}
                 className={c.status === 'fail' ? 'bad' : c.status === 'warn' ? 'warn' : ''}
               >
-                <span className="tag">{c.status}</span>
-                <strong>{c.id}</strong>
+                <span className="tag">{c.status.padEnd(4)}</span> {c.id}
                 <div className="why">{c.detail}</div>
                 {c.fix && (
                   <div className="why">
