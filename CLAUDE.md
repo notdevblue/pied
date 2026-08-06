@@ -426,6 +426,30 @@ packages/
   Two switches over `DomainEvent` means the next event type appears in one
   surface and silently vanishes from the other. It returns a semantic category;
   the web maps it to a CSS class and the TUI to a colour.
+- **`feed.ts` is in `@pied/shared` for the same reason, and that is why the
+  browser is a conversation too.** `buildFeed`, `agentSummary` and `describeTool`
+  are all switches over `DomainEvent`; while they lived in `packages/tui` the web
+  had its own answer — a rail of tabs and a log per agent, the dashboard the
+  terminal had already replaced for answering "what is the state of everything"
+  and nothing about what to do next. Both surfaces now render one model: the same
+  conversation, the same gates, the same `⏺ Task(…)` line. What differs is only
+  what a mouse and a keyboard can each do with it — the browser draws every open
+  gate because it can click any of them, the terminal draws the selected one
+  because it has one cursor.
+- **The browser keeps the last `MAX_LINES` of conversation and says how many it
+  dropped.** A bound put in before it is needed rather than after a measured
+  slowdown: 650 lines of *conversation* — where this repository's log stood after
+  a fortnight — render fine, and an event log only ever grows, so the number that
+  does not is the one worth choosing deliberately. The count and `pied events` are
+  printed rather than the beginning being quietly cut, because a feed that
+  silently starts in the middle looks like one that was always that short.
+- **The web palette is six accents with one meaning each, and the horizon is a
+  status indicator.** aqua is the machine working, palm is it ended well, amber is
+  your turn, coral is it went wrong, haze is background fact, cream is speech —
+  and nothing borrows another's. The gradient rule under the header turns from sea
+  to sunset when anything is waiting on a person, which is the one question the
+  page exists to answer; the count is in the header as text as well, because a
+  line of colour cannot be the only place it lives.
 - **An approval hands the tool back its original input.** `updatedInput` is what
   the tool runs with, not a patch over what it asked for — approving with `{}`
   runs `Bash` with no command. `provider-claude/src/permissions.ts` is a separate

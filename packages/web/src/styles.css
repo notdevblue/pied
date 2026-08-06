@@ -1,161 +1,507 @@
+/*
+ * Pied, in the browser.
+ *
+ * The look is city pop — Hiroshi Nagai's pools and horizons, the sleeve of a
+ * 1983 Tatsuro Yamashita record — rather than the vaporwave it gets confused
+ * with: clean fields of colour, one hard horizon line, geometric type, and no
+ * glitch. Optimistic and restrained, because this page is read while someone is
+ * deciding whether to let work leave their machine.
+ *
+ * Six accents, one meaning each, and nothing borrows another's:
+ *   aqua   the machine is working   (tool calls, running, a diff hunk)
+ *   palm   it ended well            (answers, ok, an added line)
+ *   amber  your turn                (questions, gates, anything waiting on you)
+ *   coral  it went wrong            (errors, refusals, a removed line)
+ *   haze   background fact          (state changes, thinking)
+ *   cream  something was said       (plain speech)
+ *
+ * The signature is the horizon under the header. It is not decoration: its
+ * colour is whether anything is waiting on you, so the one question this page
+ * exists to answer is legible before a single word is read. The count is in the
+ * header as text too, because a line of colour cannot be the only place it lives.
+ */
+
 :root {
-  --bg: #12131a;
-  --panel: #191b24;
-  --panel-2: #1f222e;
-  --line: #2a2e3d;
-  --fg: #e6e8f0;
-  --muted: #8b91a7;
-  --accent: #7aa2f7;
-  --ok: #7fd88f;
-  --warn: #e0af68;
-  --danger: #f7768e;
-  --mono: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  --night: #0e1830;
+  --dusk: #16223c;
+  --deep: #1d2c4c;
+  --line: #27395d;
+  --cream: #f4ece1;
+  --haze: #93a7c7;
+  --aqua: #52d4c8;
+  --palm: #8ed081;
+  --amber: #f7c05b;
+  --coral: #ff7f6e;
+
+  --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+  /* Geometric humanist, the type on those sleeves. Falls back through what
+     Windows, macOS and Linux each actually ship before reaching the generic. */
+  --sans: "Avenir Next", Avenir, "Futura", "Century Gothic", "URW Gothic",
+    "Trebuchet MS", ui-sans-serif, system-ui, sans-serif;
+
+  --gap: 14px;
+  --radius: 7px;
 }
 
 * { box-sizing: border-box; }
 
+html, body, #root { height: 100%; }
+
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--fg);
-  font: 14px/1.55 ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  color: var(--cream);
+  font: 14.5px/1.6 var(--sans);
+  /* Night sky, lighter at the horizon. Two stops, no banding worth chasing. */
+  background: linear-gradient(#0b1428 0%, var(--night) 46%, #101d38 100%);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
 }
 
-.app { max-width: 1100px; margin: 0 auto; padding: 16px; }
+/*
+ * Left alone, Chrome draws a light-grey scrollbar over a night sky.
+ *
+ * The standard properties only, on every scroller rather than on `body` — the
+ * panes inside the overlay are their own scroll containers, and `::-webkit-`
+ * rules alongside these two made Chrome fall back to its own thumb instead of
+ * either.
+ */
+*, ::before, ::after {
+  scrollbar-color: #2f4468 transparent;
+  scrollbar-width: thin;
+}
+
+/* ─────────────────────────────────────────────────────── shell
+
+   One column, full height. The conversation scrolls; the header, the gates and
+   the composer do not — the same arrangement the terminal has, and for the same
+   reason: what needs a decision must not scroll away while agents talk. */
+
+.app {
+  height: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 20px;
+  display: flex;
+  flex-direction: column;
+}
 
 .top {
-  display: flex; align-items: center; gap: 12px;
-  padding-bottom: 12px; border-bottom: 1px solid var(--line);
-}
-.status { font-size: 12px; padding: 2px 8px; border-radius: 999px; }
-.status.up { background: rgba(127, 216, 143, 0.15); color: var(--ok); }
-.status.down { background: rgba(247, 118, 142, 0.15); color: var(--danger); }
-.muted { color: var(--muted); }
-
-.banner {
-  margin: 12px 0; padding: 12px; border-radius: 8px;
-  background: var(--panel); border: 1px solid var(--line);
-}
-.banner.error { border-color: var(--danger); color: var(--danger); }
-.banner.outbound { border-color: var(--warn); }
-.banner code { font-family: var(--mono); color: var(--fg); }
-.proposal { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
-
-.plan-box { display: flex; gap: 8px; margin: 14px 0 4px; }
-.plan-box input { padding: 10px 12px; }
-
-.tabs { display: flex; gap: 6px; flex-wrap: wrap; padding: 12px 0; }
-.kind {
-  font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em;
-  color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px;
-}
-.tab {
-  display: flex; align-items: center; gap: 8px;
-  background: var(--panel); color: var(--fg);
-  border: 1px solid var(--line); border-radius: 8px;
-  padding: 6px 10px; cursor: pointer; font: inherit;
-}
-.tab.active { border-color: var(--accent); }
-.tab-title { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge {
-  background: var(--warn); color: #1a1a1a; border-radius: 999px;
-  font-size: 11px; padding: 0 6px; font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 22px 2px 12px;
 }
 
-/* IDLE and PARKED fall through to the muted default on purpose: both mean
-   nothing is running and nobody is being waited on. Colouring IDLE like
-   BLOCKED_ON_USER would put a warning next to a conversation that has no
-   question in it. */
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-.dot.state-RUNNING, .dot.state-REVALIDATING { background: var(--accent); }
-.dot.state-BLOCKED_ON_USER, .dot.state-AWAITING_APPROVAL { background: var(--warn); }
-.dot.state-PUBLISHED, .dot.state-COMPLETED { background: var(--ok); }
-.dot.state-NEEDS_REBASE { background: var(--warn); }
-.dot.state-FAILED, .dot.state-ORPHANED { background: var(--danger); }
-
-.agent { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-.agent-head { display: flex; justify-content: space-between; align-items: flex-start; }
-.agent h2 { margin: 0; font-size: 16px; }
-.agent-head p { margin: 4px 0 0; font-size: 12px; }
-
-.notice.ok { background: rgba(127,216,143,0.1); border-color: var(--ok); }
-.notice {
-  margin: 12px 0; padding: 12px; border-radius: 8px;
-  background: rgba(224, 175, 104, 0.1); border: 1px solid var(--warn);
+.wordmark {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  margin: 0;
 }
 
-.prompt, .approval {
-  margin: 12px 0; padding: 12px; border-radius: 8px;
-  background: var(--panel-2); border: 1px solid var(--accent);
-}
-.prompt-q { margin: 0 0 8px; font-weight: 600; }
-.prompt-detail { margin: 0 0 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
-.files { margin: 8px 0; padding-left: 18px; font-family: var(--mono); font-size: 12px; }
+.counts { color: var(--haze); font-variant-numeric: tabular-nums; }
+.counts .waiting { color: var(--amber); }
+.counts .queued { color: var(--aqua); }
+.counts b { font-weight: 600; }
 
-.row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
-.row.space { justify-content: space-between; }
-input {
-  flex: 1; background: var(--bg); color: var(--fg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; font: inherit;
+.link {
+  color: var(--haze);
+  background: none;
+  border: 0;
+  padding: 4px 2px;
+  font: inherit;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 11px;
+  cursor: pointer;
 }
-button {
-  background: var(--panel-2); color: var(--fg); border: 1px solid var(--line);
-  border-radius: 6px; padding: 7px 12px; cursor: pointer; font: inherit;
-}
-button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); color: #10131c; border-color: var(--accent); font-weight: 600; }
-button.ghost { background: transparent; }
+.link:hover, .link:focus-visible { color: var(--cream); }
+.link[aria-pressed='true'] { color: var(--aqua); }
 
-.log { margin-top: 14px; font-family: var(--mono); font-size: 12.5px; }
-.line { padding: 2px 0; white-space: pre-wrap; word-break: break-word; }
-.line.thinking { color: var(--muted); font-style: italic; }
-.line.tool { color: var(--accent); }
-.line.state { color: var(--muted); }
-.line.ask { color: var(--warn); }
-.line.answer { color: var(--ok); }
-.line.error { color: var(--danger); }
-.line.denied { color: var(--danger); font-weight: 600; }
-
-.empty { padding: 32px; text-align: center; color: var(--muted); }
-.empty pre {
-  display: inline-block; background: var(--panel); border: 1px solid var(--line);
-  border-radius: 6px; padding: 8px 12px; font-family: var(--mono); color: var(--fg);
-}
-
-.diff-overlay {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6);
-  display: flex; align-items: center; justify-content: center; padding: 24px;
-}
-.diff-panel {
-  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-  padding: 16px; width: min(980px, 100%); max-height: 84vh;
-  display: flex; flex-direction: column;
-}
 .spacer { flex: 1; }
 
-.system { overflow: auto; margin-top: 8px; }
-.system h3 { font-size: 13px; margin: 14px 0 6px; font-weight: 600; }
-.system h3:first-child { margin-top: 0; }
-.rows { list-style: none; margin: 0; padding: 0; }
-.rows li {
-  padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px;
-  margin-bottom: 6px; background: var(--panel-2); font-size: 13px;
+/* The horizon. Sunset when something is waiting, sea when nothing is. */
+.horizon {
+  height: 4px;
+  flex: none;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--deep), var(--aqua) 58%, #a6ece4);
+  box-shadow: 0 0 20px rgba(82, 212, 200, 0.3), 0 6px 26px rgba(82, 212, 200, 0.14);
+  transition: background 400ms ease, box-shadow 400ms ease;
 }
-.rows li.bad { border-color: var(--danger); }
-.rows li.warn { border-color: var(--warn); }
-.rows .tag {
-  font-family: var(--mono); font-size: 11px; text-transform: uppercase;
-  color: var(--muted); margin-right: 4px;
+.horizon.waiting {
+  background: linear-gradient(90deg, var(--deep) 4%, var(--amber) 50%, var(--coral));
+  box-shadow: 0 0 24px rgba(247, 192, 91, 0.42), 0 6px 30px rgba(255, 127, 110, 0.2);
 }
-.rows li.bad .tag { color: var(--danger); }
-.rows li.warn .tag { color: var(--warn); }
-.why { margin-top: 3px; font-size: 12px; }
-.why code {
-  font-family: var(--mono); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px;
+.horizon.down {
+  background: var(--line);
+  box-shadow: none;
 }
 
+/* ─────────────────────────────────────────────────────── conversation */
+
+.feed {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 2px 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  /* Bottom-aligned like the terminal's: a short conversation sits above the
+     composer instead of leaving a hole between the newest line and the input. */
+  min-height: 0;
+}
+
+/* author | body, so every speaker lines up down the left edge. */
+.say {
+  display: grid;
+  grid-template-columns: 116px 1fr;
+  gap: 12px;
+  padding: 3px 0;
+  align-items: baseline;
+}
+.who {
+  color: var(--haze);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.who.you { color: var(--aqua); }
+.who.plan { color: var(--amber); }
+.what { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.say.note .what { color: var(--haze); }
+.say.note.ok .what { color: var(--palm); }
+.say.note.bad .what { color: var(--coral); }
+.say.note.attention .what { color: var(--amber); }
+
+.elided {
+  color: var(--haze);
+  font-size: 12.5px;
+  margin: 0 0 10px;
+  padding-left: 128px;
+}
+.elided code { color: var(--cream); }
+
+.feed .empty {
+  color: var(--haze);
+  padding: 40px 2px;
+  max-width: 46ch;
+}
+.feed .empty p { margin: 0 0 8px; }
+
+/* ─────────────────────────────────────────────────────── gates
+
+   Pinned under their own rule rather than left inline, because inline the one
+   thing that needed a decision looked exactly like everything the agents
+   happened to say — and scrolled off as they said more. */
+
+.needs-you { padding-top: 6px; }
+
+.rule {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--amber);
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  padding-bottom: 10px;
+}
+.rule::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(247, 192, 91, 0.5), transparent);
+}
+
+.gates { display: flex; flex-direction: column; gap: 10px; max-height: 42vh; overflow-y: auto; }
+
+.gate {
+  background: var(--dusk);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius);
+  padding: 13px 15px;
+}
+.gate.irreversible { border-left-color: var(--coral); }
+.gate h2 {
+  margin: 0 0 3px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.gate .from {
+  color: var(--haze);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 0 0 8px;
+}
+.gate p { margin: 0 0 8px; }
+.gate p:last-child { margin-bottom: 0; }
+.gate .verdict.ok { color: var(--palm); }
+.gate .verdict.bad { color: var(--coral); font-weight: 600; }
+.gate .verdict.unknown { color: var(--haze); }
+.gate .fine { color: var(--haze); font-size: 13px; }
+
+.tasks, .files, .findings {
+  margin: 8px 0;
+  padding-left: 16px;
+  font-size: 13px;
+}
+.files, .tasks { font-family: var(--mono); }
+.findings { color: var(--coral); }
+.tasks .provider { color: var(--haze); font-family: var(--sans); }
+
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.row.tight { margin-top: 6px; }
+.row.space { justify-content: space-between; margin-top: 0; }
+
+/* ─────────────────────────────────────────────────────── composer */
+
+.composer {
+  display: flex;
+  gap: 8px;
+  padding: 12px 0 22px;
+}
+.composer input { flex: 1; }
+.composer .hint {
+  color: var(--haze);
+  font-size: 11.5px;
+  padding: 0 2px 8px;
+}
+
+/* ─────────────────────────────────────────────────────── controls */
+
+input, textarea {
+  background: rgba(8, 16, 34, 0.72);
+  color: var(--cream);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 13px;
+  font: inherit;
+  min-width: 0;
+}
+input::placeholder { color: var(--haze); opacity: 0.75; }
+input:focus-visible, textarea:focus-visible {
+  outline: none;
+  border-color: var(--aqua);
+  box-shadow: 0 0 0 3px rgba(82, 212, 200, 0.18);
+}
+
+button {
+  background: transparent;
+  color: var(--cream);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 9px 15px;
+  font: inherit;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+button:hover { border-color: var(--haze); }
+button:focus-visible {
+  outline: none;
+  border-color: var(--aqua);
+  box-shadow: 0 0 0 3px rgba(82, 212, 200, 0.18);
+}
+
+/* Amber is a person deciding; coral is a decision that cannot be taken back. */
+button.decide {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #24180a;
+  font-weight: 600;
+}
+button.decide:hover { background: #ffcf76; border-color: #ffcf76; }
+button.irreversible {
+  background: var(--coral);
+  border-color: var(--coral);
+  color: #2b1009;
+  font-weight: 600;
+}
+button.irreversible:hover { background: #ff9384; border-color: #ff9384; }
+button.send {
+  border-color: var(--aqua);
+  color: var(--aqua);
+}
+button.send:hover { background: rgba(82, 212, 200, 0.12); }
+
+.banner {
+  border: 1px solid var(--coral);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  background: rgba(255, 127, 110, 0.09);
+  color: var(--coral);
+  padding: 10px 14px;
+  margin: 10px 0 0;
+}
+
+/* ─────────────────────────────────────────────────────── overlays */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 9, 20, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 10;
+}
+.panel {
+  background: var(--dusk);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  width: min(1020px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px;
+}
+.panel > header { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.panel h1 {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--haze);
+  font-weight: 600;
+}
+
+/* Two panes, like the terminal's agent list: which agents exist on the left,
+   what the selected one is doing on the right. */
+.panes { display: grid; grid-template-columns: minmax(200px, 300px) 1fr; gap: 0; min-height: 0; flex: 1; }
+.panes > .list { overflow-y: auto; padding: 12px 12px 12px 0; border-right: 1px solid var(--line); }
+.panes > .detail { overflow-y: auto; padding: 12px 0 12px 18px; min-width: 0; }
+
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--cream);
+  margin-bottom: 2px;
+}
+.pick:hover { background: var(--deep); border-color: transparent; }
+.pick[aria-current='true'] { background: var(--deep); }
+.pick .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick .kind {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+.pick .badge {
+  background: var(--amber);
+  color: #24180a;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 6px;
+}
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--haze); flex: none; }
+.dot.state-RUNNING, .dot.state-REVALIDATING, .dot.state-PUBLISHING, .dot.state-PROVISIONING { background: var(--aqua); }
+.dot.state-BLOCKED_ON_USER, .dot.state-AWAITING_APPROVAL, .dot.state-NEEDS_REBASE { background: var(--amber); }
+.dot.state-PUBLISHED, .dot.state-COMPLETED { background: var(--palm); }
+.dot.state-FAILED, .dot.state-ORPHANED { background: var(--coral); }
+/* IDLE and PARKED keep the muted default: nothing is running and nobody is
+   being waited on. Amber here would put a prompt next to a conversation that
+   has no question in it. */
+
+.detail h2 { margin: 0; font-size: 15px; }
+.detail .meta {
+  color: var(--haze);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 3px 0 12px;
+}
+.detail .doing { margin: 0 0 12px; }
+.eyebrow {
+  color: var(--haze);
+  font-size: 10.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  margin: 16px 0 6px;
+}
+
+/* ─────────────────────────────────────────────────────── log, diff, system */
+
+.log { font-family: var(--mono); font-size: 12.5px; }
+.line { padding: 1px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.line.text { color: var(--cream); }
+.line.thinking { color: var(--haze); font-style: italic; }
+.line.tool { color: var(--aqua); }
+.line.state { color: var(--haze); }
+.line.ask { color: var(--amber); }
+.line.answer { color: var(--palm); }
+.line.error { color: var(--coral); }
+.line.denied { color: var(--coral); font-weight: 600; }
+
 .diff { overflow: auto; font-family: var(--mono); font-size: 12.5px; margin: 12px 0 0; }
-.diff .add { color: var(--ok); }
-.diff .del { color: var(--danger); }
-.diff .hunk { color: var(--accent); }
+.diff .add { color: var(--palm); }
+.diff .del { color: var(--coral); }
+.diff .hunk { color: var(--aqua); }
+
+.checks { list-style: none; margin: 0; padding: 0; }
+.checks li {
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: var(--deep);
+  padding: 9px 12px;
+  margin-bottom: 6px;
+  font-size: 13.5px;
+}
+.checks li.warn { border-left-color: var(--amber); }
+.checks li.bad { border-left-color: var(--coral); }
+.checks .tag {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--haze);
+  margin-right: 6px;
+}
+.checks li.warn .tag { color: var(--amber); }
+.checks li.bad .tag { color: var(--coral); }
+.checks .why { color: var(--haze); font-size: 12.5px; margin-top: 3px; }
+.checks code {
+  font-family: var(--mono);
+  background: rgba(8, 16, 34, 0.7);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 6px;
+  color: var(--cream);
+}
+
+.muted { color: var(--haze); }
+code { font-family: var(--mono); }
+
+/* ─────────────────────────────────────────────────────── narrow and quiet */
+
+@media (max-width: 700px) {
+  .app { padding: 0 14px; }
+  .say { grid-template-columns: 1fr; gap: 0; }
+  .who { text-align: left; }
+  .panes { grid-template-columns: 1fr; }
+  .panes > .list { border-right: 0; border-bottom: 1px solid var(--line); padding-right: 0; max-height: 30vh; }
+  .panes > .detail { padding-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

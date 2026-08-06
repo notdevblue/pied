@@ -1,26 +1,311 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DoctorReport } from '@pied/plugin-api';
-import type { AgentSnapshot, CommandResults, DomainEvent, StoredEvent } from '@pied/shared';
-import { PARKABLE, agentLabel, renderEvent } from '@pied/shared';
+import type {
+  AgentSnapshot,
+  Author,
+  CommandResults,
+  DomainEvent,
+  Gate,
+  NoteEntry,
+  SaidEntry,
+  StoredEvent,
+  Summary,
+} from '@pied/shared';
+import { PARKABLE, agentLabel, agentSummary, authorLabel, renderEvent } from '@pied/shared';
 
 export type PluginRow = CommandResults['plugin.list']['plugins'][number];
 
-export function PlanBox({
-  onRequest,
+/**
+ * How much of one agent's transcript the panel draws.
+ *
+ * A busy agent already reaches 300+ events, and the tail is what explains where
+ * it is. The count says what was left out, because a log that quietly starts in
+ * the middle looks like one that begins there.
+ */
+const MAX_TRANSCRIPT = 200;
+
+/**
+ * What each gate needs answered.
+ *
+ * One object rather than eight props: every card here is a decision that only a
+ * person may make, and grouping them keeps that list short enough to read.
+ */
+export interface Decisions {
+  answer: (agentId: string, requestId: string, text: string) => void;
+  respondTool: (agentId: string, requestId: string, decision: 'approve' | 'deny') => void;
+  approvePlan: (planId: string) => void;
+  rejectPlan: (planId: string) => void;
+  approvePublish: (agentId: string) => void;
+  discard: (agentId: string) => void;
+  resolveApproval: (approvalId: string, decision: 'approve' | 'deny') => void;
+  showDiff: (agentId: string) => void;
+}
+
+export function Horizon({ waiting, connected }: { waiting: number; connected: boolean }) {
+  return (
+    <div
+      className={`horizon${!connected ? ' down' : waiting > 0 ? ' waiting' : ''}`}
+      aria-hidden
+    />
+  );
+}
+
+export function Counts({ summary, connected }: { summary: Summary; connected: boolean }) {
+  if (!connected) return <span className="counts">not connected to the daemon</span>;
+  return (
+    <span className="counts">
+      <b>{summary.running}</b> running
+      {summary.queued > 0 && (
+        <>
+          {' · '}
+          <span className="queued">
+            <b>{summary.queued}</b> queued
+          </span>
+        </>
+      )}
+      {summary.waiting > 0 && (
+        <>
+          {' · '}
+          <span className="waiting">
+            <b>{summary.waiting}</b> waiting on you
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
+function Who({ author }: { author: Author }) {
+  return <span className={`who ${author.kind}`}>{authorLabel(author)}</span>;
+}
+
+/**
+ * The conversation.
+ *
+ * Only what a person would have said out loud reaches this: a request, a reply,
+ * a proposal, a refusal, a publish. Tool calls and thinking stay behind the
+ * agent panel, which is what keeps four agents at once legible.
+ */
+export function Feed({ entries }: { entries: readonly (SaidEntry | NoteEntry)[] }) {
+  if (entries.length === 0) return <Empty />;
+  return (
+    <>
+      {entries.map((e) =>
+        e.kind === 'said' ? (
+          <div className="say" key={e.key}>
+            <Who author={e.author} />
+            <p className="what">{e.text}</p>
+          </div>
+        ) : (
+          <div className={`say note ${e.tone}`} key={e.key}>
+            <Who author={e.author} />
+            <p className="what">{e.text}</p>
+          </div>
+        ),
+      )}
+    </>
+  );
+}
+
+function Empty() {
+  return (
+    <div className="empty">
+      <p>Nothing has happened in this project yet.</p>
+      <p>
+        Say what needs doing below. The orchestrator reads this project read-only and answers;
+        every message continues the same conversation, and it proposes a plan when you agree on
+        one.
+      </p>
+      <p>
+        This page and the CLI drive the same daemon — start work in either and it shows up in both.
+      </p>
+    </div>
+  );
+}
+
+export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
+  switch (gate.kind) {
+    case 'question':
+      return <QuestionCard gate={gate} decide={decide} />;
+    case 'permission':
+      return (
+        <section className="gate">
+          <p className="from">{authorLabel(gate.author)} · permission</p>
+          <h2>{gate.detail}</h2>
+          <p className="fine">
+            This is the one tool that can reach outside the workspace, so whoever answers is the
+            boundary.
+          </p>
+          <div className="row">
+            <button
+              className="decide"
+              onClick={() => decide.respondTool(gate.agentId, gate.requestId, 'approve')}
+            >
+              allow
+            </button>
+            <button onClick={() => decide.respondTool(gate.agentId, gate.requestId, 'deny')}>
+              deny
+            </button>
+          </div>
+        </section>
+      );
+    case 'plan':
+      return (
+        <section className="gate">
+          <p className="from">plan</p>
+          <h2>
+            {gate.tasks.length} task{gate.tasks.length === 1 ? '' : 's'} proposed
+          </h2>
+          <ul className="tasks">
+            {gate.tasks.map((t) => (
+              <li key={t.taskId}>
+                {t.title} <span className="provider">[{t.provider}]</span>
+              </li>
+            ))}
+          </ul>
+          <p className="fine">Each one leases a workspace and spends tokens. Nothing has started.</p>
+          <div className="row">
+            <button className="decide" onClick={() => decide.approvePlan(gate.planId)}>
+              approve &amp; dispatch
+            </button>
+            <button onClick={() => decide.rejectPlan(gate.planId)}>reject</button>
+          </div>
+        </section>
+      );
+    case 'publish':
+      return (
+        <section className="gate irreversible">
+          <p className="from">{authorLabel(gate.author)} · ready to publish</p>
+          <h2>
+            {gate.files.length} file{gate.files.length === 1 ? '' : 's'} changed
+          </h2>
+          {/* Approving is the one irreversible thing on this page. "the project's
+              own build passes" and "nobody ever tried" must not look the same at
+              the moment it is clicked. */}
+          <p
+            className={`verdict ${
+              gate.validation === undefined ? 'unknown' : gate.validation.ok ? 'ok' : 'bad'
+            }`}
+          >
+            {gate.validation === undefined
+              ? 'Unverified — this task named no check to run.'
+              : gate.validation.ok
+                ? `Verified — ${gate.validation.command} passed.`
+                : `Did not pass — ${gate.validation.command}.`}
+          </p>
+          {gate.findings.length > 0 && (
+            <ul className="findings">
+              {gate.findings.map((f, i) => (
+                <li key={i}>{f}</li>
+              ))}
+            </ul>
+          )}
+          <ul className="files">
+            {gate.files.map((f) => (
+              <li key={f}>{f}</li>
+            ))}
+          </ul>
+          <p className="fine">
+            Nothing has been pushed. The agent was blocked from publishing on its own; this is the
+            only way the change leaves your machine.
+          </p>
+          <div className="row">
+            <button onClick={() => decide.showDiff(gate.agentId)}>view diff</button>
+            <button onClick={() => decide.discard(gate.agentId)}>discard</button>
+            <button className="irreversible" onClick={() => decide.approvePublish(gate.agentId)}>
+              approve publish
+            </button>
+          </div>
+        </section>
+      );
+    case 'outbound':
+      return (
+        <section className="gate irreversible">
+          <p className="from">{authorLabel(gate.author)} · sends off this machine</p>
+          <h2>{gate.title}</h2>
+          <p>{gate.detail}</p>
+          {gate.outboundTo !== undefined && (
+            <p className="fine">
+              This sends to <code>{gate.outboundTo}</code>. Nothing has been sent yet.
+            </p>
+          )}
+          <div className="row">
+            <button
+              className="irreversible"
+              onClick={() => decide.resolveApproval(gate.approvalId, 'approve')}
+            >
+              allow &amp; send
+            </button>
+            <button onClick={() => decide.resolveApproval(gate.approvalId, 'deny')}>deny</button>
+          </div>
+        </section>
+      );
+  }
+}
+
+function QuestionCard({ gate, decide }: { gate: Gate & { kind: 'question' }; decide: Decisions }) {
+  const [text, setText] = useState('');
+  return (
+    <section className="gate">
+      <p className="from">{authorLabel(gate.author)} asks</p>
+      <h2>{gate.text}</h2>
+      {gate.options.length > 0 && (
+        <div className="row tight">
+          {gate.options.map((o) => (
+            <button key={o} onClick={() => decide.answer(gate.agentId, gate.requestId, o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const t = text.trim();
+          if (t.length === 0) return;
+          decide.answer(gate.agentId, gate.requestId, t);
+          setText('');
+        }}
+      >
+        <input
+          value={text}
+          placeholder="your answer"
+          onChange={(e) => setText(e.target.value)}
+          style={{ flex: 1 }}
+        />
+        <button className="decide" type="submit">
+          answer
+        </button>
+      </form>
+    </section>
+  );
+}
+
+/**
+ * Where a message goes.
+ *
+ * Never disabled while the orchestrator works. Being unable to type until it
+ * finished is what made every message open its own session; a person with more
+ * to say has to be able to say it, and the core decides whether that is a new
+ * turn or a message queued behind this one.
+ */
+export function Composer({
   busy,
+  onSend,
 }: {
-  onRequest: (request: string) => void;
   busy: boolean;
+  onSend: (text: string) => void;
 }) {
   const [text, setText] = useState('');
   return (
     <form
-      className="plan-box"
+      className="composer"
       onSubmit={(e) => {
         e.preventDefault();
         const t = text.trim();
         if (t.length === 0) return;
-        onRequest(t);
+        onSend(t);
         setText('');
       }}
     >
@@ -33,290 +318,249 @@ export function PlanBox({
         }
         onChange={(e) => setText(e.target.value)}
       />
-      {/* Never disabled. Being unable to type while it works is the thing that
-          made every message a new session in the first place: a person who has
-          more to say has to be able to say it, and the core decides whether that
-          is a new turn or a message queued behind this one. */}
-      <button className="primary" type="submit">
+      <button className="send" type="submit">
         {busy ? 'queue' : 'send'}
       </button>
     </form>
   );
 }
 
-export function TabBar({
+/**
+ * Everything the conversation deliberately leaves out.
+ *
+ * Two panes, like the terminal's agent list: which agents exist on the left,
+ * what the highlighted one is doing on the right. A list of names and states
+ * answers "which agents exist" and nothing about what any of them is doing, and
+ * the second question is the one you open this for.
+ */
+export function AgentsPanel({
   agents,
-  active,
-  onSelect,
-  pendingCount,
-}: {
-  agents: readonly AgentSnapshot[];
-  active: string | undefined;
-  onSelect: (id: string) => void;
-  pendingCount: (a: AgentSnapshot) => number;
-}) {
-  return (
-    <nav className="tabs">
-      {agents.length === 0 && <span className="muted">no agents yet</span>}
-      {agents.map((a) => {
-        const waiting = pendingCount(a);
-        return (
-          <button
-            key={a.agentId}
-            className={`tab${a.agentId === active ? ' active' : ''}`}
-            onClick={() => onSelect(a.agentId)}
-          >
-            <span className={`dot state-${a.state}`} aria-hidden />
-            {a.kind === 'orchestrator' && <span className="kind">plan</span>}
-            <span className="tab-title">{agentLabel(a.spec)}</span>
-            {/* A waiting question is the one thing a user must not scroll to find. */}
-            {waiting > 0 && <span className="badge">{waiting}</span>}
-          </button>
-        );
-      })}
-    </nav>
-  );
-}
-
-export function AgentTab({
-  agent,
   events,
-  onAnswer,
-  onRespondTool,
-  onApprove,
-  onDiff,
-  onDiscard,
+  selected,
+  onSelect,
+  onClose,
   onPark,
   onResume,
-}: {
-  agent: AgentSnapshot;
-  events: readonly StoredEvent<DomainEvent>[];
-  onAnswer: (requestId: string, text: string) => void;
-  onRespondTool: (requestId: string, decision: 'approve' | 'deny') => void;
-  onApprove: () => void;
-  onDiff: () => void;
-  onDiscard: () => void;
-  onPark: () => void;
-  onResume: () => void;
-}) {
-  return (
-    <section className="agent">
-      <header className="agent-head">
-        <div>
-          <h2>{agentLabel(agent.spec)}</h2>
-          <p className="muted">
-            {agent.state} · {agent.spec.provider}
-            {agent.spec.model ? ` · ${agent.spec.model}` : ''}
-          </p>
-        </div>
-        <div className="agent-actions">
-          {/* Park and resume are here because the browser and the TUI are the
-              same daemon: parking in one and being unable to pick it back up in
-              the other would make the observer a different product. */}
-          {PARKABLE.includes(agent.state) && (
-            <button className="ghost" onClick={onPark}>
-              park
-            </button>
-          )}
-          {agent.state === 'PARKED' && (
-            <button className="ghost" onClick={onResume}>
-              resume
-            </button>
-          )}
-          {agent.state !== 'PUBLISHED' && agent.state !== 'DISCARDED' && (
-            <button className="ghost" onClick={onDiscard}>
-              discard
-            </button>
-          )}
-        </div>
-      </header>
-
-      {agent.kind === 'orchestrator' && agent.state === 'IDLE' && (
-        <div className="notice">
-          Waiting for you. Any proposal it made is at the top of the page, and nothing runs until
-          you approve it — say something else here and it carries on from where you left off.
-        </div>
-      )}
-
-      {agent.kind === 'orchestrator' && agent.state === 'COMPLETED' && (
-        <div className="notice ok">
-          This conversation is finished. Any proposal it made is at the top of the page — nothing
-          runs until you approve it.
-        </div>
-      )}
-
-      {/* Said but not read yet. Without this a message typed while the agent was
-          working looks exactly like one that was ignored. */}
-      {agent.queued.length > 0 && (
-        <div className="notice">
-          {agent.queued.length === 1
-            ? 'One message is waiting to be handed over when the current turn ends:'
-            : `${agent.queued.length} messages are waiting to be handed over when the current turn ends:`}
-          <ul>
-            {agent.queued.map((m) => (
-              <li key={m.messageId}>{m.text}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {agent.kind === 'worker' && agent.state === 'COMPLETED' && (
-        <div className="notice">
-          Finished without changing any files, so there is nothing to publish.
-        </div>
-      )}
-
-      {agent.state === 'ORPHANED' && (
-        <div className="notice">
-          This agent lost its session when the daemon restarted, and its provider cannot resume.
-          Its workspace is still held, so nothing is lost — review the diff, then discard it or
-          start a fresh agent on the same task.
-        </div>
-      )}
-
-      {agent.pending.map((p) => (
-        <PendingRequest
-          key={p.requestId}
-          request={p}
-          onAnswer={(text) => onAnswer(p.requestId, text)}
-          onRespondTool={(d) => onRespondTool(p.requestId, d)}
-        />
-      ))}
-
-      {agent.state === 'AWAITING_APPROVAL' && (
-        <ApprovalPanel agent={agent} onApprove={onApprove} onDiff={onDiff} />
-      )}
-
-      <div className="log">
-        {events.map((stored) => {
-          const line = renderEvent(stored);
-          if (!line) return null;
-          // The category is semantic; the CSS class name happening to match it
-          // is this surface's mapping, not something @pied/shared decides.
-          return (
-            <div key={stored.seq} className={`line ${line.category}`}>
-              {line.text}
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function PendingRequest({
-  request,
-  onAnswer,
-  onRespondTool,
-}: {
-  request: AgentSnapshot['pending'][number];
-  onAnswer: (text: string) => void;
-  onRespondTool: (decision: 'approve' | 'deny') => void;
-}) {
-  const [text, setText] = useState('');
-
-  if (request.kind === 'approve') {
-    return (
-      <div className="prompt">
-        <p className="prompt-q">Permission requested</p>
-        <pre className="prompt-detail">{request.text}</pre>
-        <div className="row">
-          <button onClick={() => onRespondTool('approve')}>allow</button>
-          <button className="ghost" onClick={() => onRespondTool('deny')}>
-            deny
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="prompt">
-      <p className="prompt-q">{request.text}</p>
-      {request.options && request.options.length > 0 && (
-        <div className="row">
-          {request.options.map((o) => (
-            <button key={o} onClick={() => onAnswer(o)}>
-              {o}
-            </button>
-          ))}
-        </div>
-      )}
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (text.trim().length === 0) return;
-          onAnswer(text.trim());
-          setText('');
-        }}
-      >
-        <input
-          autoFocus
-          value={text}
-          placeholder="your answer"
-          onChange={(e) => setText(e.target.value)}
-        />
-        <button type="submit">send</button>
-      </form>
-    </div>
-  );
-}
-
-export function ApprovalPanel({
-  agent,
-  onApprove,
+  onDiscard,
   onDiff,
 }: {
-  agent: AgentSnapshot;
-  onApprove: () => void;
-  onDiff: () => void;
+  agents: readonly AgentSnapshot[];
+  events: readonly StoredEvent<DomainEvent>[];
+  selected: string | undefined;
+  onSelect: (agentId: string) => void;
+  onClose: () => void;
+  onPark: (agentId: string) => void;
+  onResume: (agentId: string) => void;
+  onDiscard: (agentId: string) => void;
+  onDiff: (agentId: string) => void;
 }) {
+  const agent = agents.find((a) => a.agentId === selected) ?? agents[0];
+  const mine = agent
+    ? events.filter((e) => 'agentId' in e.event && e.event.agentId === agent.agentId)
+    : [];
+
   return (
-    <div className="approval">
-      <p className="prompt-q">Ready to publish — {agent.changedFiles.length} file(s) changed</p>
-      {/* Approving is the one irreversible thing on this page. "the project's
-          own build passes" and "nobody ever tried" must not look the same at
-          the moment it is clicked. */}
-      <p className={agent.validation === undefined ? 'muted' : agent.validation.ok ? 'ok' : 'bad'}>
-        {agent.validation === undefined
-          ? 'Unverified — this task named no check to run.'
-          : agent.validation.ok
-            ? `Verified — ${agent.validation.command} passed.`
-            : `Did not pass — ${agent.validation.command}.`}
-      </p>
-      {agent.review !== undefined && agent.review.findings.length > 0 && (
-        <ul className="bad">
-          {agent.review.findings.map((f, i) => (
-            <li key={i}>{f.file ? `${f.file}: ${f.detail}` : f.detail}</li>
-          ))}
-        </ul>
+    <Overlay onClose={onClose} title="agents">
+      {agents.length === 0 ? (
+        <p className="muted">No agents in this project yet.</p>
+      ) : (
+        <div className="panes">
+          <div className="list">
+            {agents.map((a) => {
+              const waiting = a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0);
+              return (
+                <button
+                  key={a.agentId}
+                  className="pick"
+                  aria-current={a.agentId === agent?.agentId}
+                  // Spelled out rather than left to be assembled from the spans:
+                  // the state is a coloured dot and the count is a bare number,
+                  // so read aloud the row would otherwise be a title and nothing
+                  // about why it is worth looking at.
+                  aria-label={`${agentLabel(a.spec)} — ${a.state}${
+                    waiting > 0 ? `, ${waiting} waiting on you` : ''
+                  }`}
+                  onClick={() => onSelect(a.agentId)}
+                >
+                  <span className={`dot state-${a.state}`} aria-hidden />
+                  {a.kind === 'orchestrator' && <span className="kind">plan</span>}
+                  <span className="name">{agentLabel(a.spec)}</span>
+                  {waiting > 0 && <span className="badge">{waiting}</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          {agent && (
+            <div className="detail">
+              <h2>{agentLabel(agent.spec)}</h2>
+              <p className="meta">
+                {[agent.state, agent.spec.provider, agent.spec.model].filter(Boolean).join(' · ')}
+              </p>
+              <p className="doing">{agentSummary(mine, agent)}</p>
+
+              {agent.queued.length > 0 && (
+                <>
+                  <p className="eyebrow">waiting to be handed over</p>
+                  <ul className="files">
+                    {agent.queued.map((m) => (
+                      <li key={m.messageId}>{m.text}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
+              {agent.kind === 'worker' && (
+                <p
+                  className={`verdict ${
+                    agent.validation === undefined ? 'unknown' : agent.validation.ok ? 'ok' : 'bad'
+                  }`}
+                >
+                  {agent.validation === undefined
+                    ? agent.spec.validateCommand === undefined
+                      ? 'Unverified — this task named no check to run.'
+                      : `Not checked yet — ${agent.spec.validateCommand}.`
+                    : agent.validation.ok
+                      ? `Verified — ${agent.validation.command} passed.`
+                      : `Did not pass — ${agent.validation.command}.`}
+                </p>
+              )}
+
+              {agent.changedFiles.length > 0 && (
+                <>
+                  <p className="eyebrow">
+                    {agent.changedFiles.length} file{agent.changedFiles.length === 1 ? '' : 's'}{' '}
+                    changed
+                  </p>
+                  <ul className="files">
+                    {agent.changedFiles.map((f) => (
+                      <li key={f}>{f}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
+              {agent.review !== undefined && (
+                <>
+                  <p className="eyebrow">reviewer</p>
+                  <p className="muted">{agent.review.summary}</p>
+                  {agent.review.findings.length > 0 && (
+                    <ul className="findings">
+                      {agent.review.findings.map((f, i) => (
+                        <li key={i}>{f.file ? `${f.file}: ${f.detail}` : f.detail}</li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+
+              {agent.state === 'ORPHANED' && (
+                <p className="muted">
+                  This agent lost its session when the daemon restarted, and its provider cannot
+                  resume. Its workspace is still held, so nothing is lost — read the diff, then
+                  discard it or start a fresh agent on the same task.
+                </p>
+              )}
+
+              <div className="row">
+                {/* Park and resume are here because the browser and the terminal
+                    drive one daemon: parking in one and being unable to pick it
+                    back up in the other makes an observer a different product. */}
+                {PARKABLE.includes(agent.state) && (
+                  <button onClick={() => onPark(agent.agentId)}>park</button>
+                )}
+                {agent.state === 'PARKED' && (
+                  <button onClick={() => onResume(agent.agentId)}>resume</button>
+                )}
+                {agent.changedFiles.length > 0 && (
+                  <button onClick={() => onDiff(agent.agentId)}>view diff</button>
+                )}
+                {agent.state !== 'PUBLISHED' && agent.state !== 'DISCARDED' && (
+                  <button onClick={() => onDiscard(agent.agentId)}>discard</button>
+                )}
+              </div>
+
+              <p className="eyebrow">
+                transcript
+                {mine.length > MAX_TRANSCRIPT && (
+                  <span className="muted">
+                    {' '}
+                    · last {MAX_TRANSCRIPT} of {mine.length}
+                  </span>
+                )}
+              </p>
+              <div className="log">
+                {mine.slice(-MAX_TRANSCRIPT).map((stored) => {
+                  const line = renderEvent(stored);
+                  if (!line) return null;
+                  // The category is semantic; this file's mapping of it to a class
+                  // name is this surface's business, not @pied/shared's.
+                  return (
+                    <div key={stored.seq} className={`line ${line.category}`}>
+                      {line.text}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       )}
-      <ul className="files">
-        {agent.changedFiles.map((f) => (
-          <li key={f}>{f}</li>
-        ))}
-      </ul>
-      <p className="muted">
-        Nothing has been pushed. The agent was blocked from publishing on its own; this is the only
-        way the change leaves your machine.
-      </p>
-      <div className="row">
-        <button onClick={onDiff}>view diff</button>
-        <button className="primary" onClick={onApprove}>
-          approve publish
-        </button>
+    </Overlay>
+  );
+}
+
+function Overlay({
+  title,
+  children,
+  onClose,
+  actions,
+}: {
+  title: string;
+  children: React.ReactNode;
+  onClose: () => void;
+  actions?: React.ReactNode;
+}) {
+  // Escape closes it, because a dialog that only closes by clicking a specific
+  // pixel is a dialog somebody gets stuck in.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="overlay"
+      role="dialog"
+      aria-modal
+      aria-label={title}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="panel">
+        <header className="row space">
+          <h1>{title}</h1>
+          <div className="row tight">
+            {actions}
+            <button onClick={onClose}>close</button>
+          </div>
+        </header>
+        {children}
       </div>
     </div>
   );
 }
 
 /**
- * Plugins and diagnostics, in the browser.
+ * Plugins and diagnostics.
  *
- * Same data as `pied plugin list` and `pied doctor` — the CLI is the primary
- * surface for these, so this panel deliberately shows the command that produced
- * each section rather than inventing its own vocabulary for them.
+ * Same data as `pied plugin list` and `pied doctor`. The CLI is the primary
+ * surface for both, so each section names the command that produced it rather
+ * than inventing its own vocabulary.
  */
 export function SystemPanel({
   plugins,
@@ -330,98 +574,81 @@ export function SystemPanel({
   onClose: () => void;
 }) {
   return (
-    <div className="diff-overlay" role="dialog">
-      <div className="diff-panel">
-        <header className="row space">
-          <strong>system</strong>
-          <div className="row">
-            <button onClick={onRefresh}>refresh</button>
-            <button className="ghost" onClick={onClose}>
-              close
-            </button>
-          </div>
-        </header>
+    <Overlay
+      title="system"
+      onClose={onClose}
+      actions={<button onClick={onRefresh}>refresh</button>}
+    >
+      <div className="detail">
+        <p className="eyebrow">plugins · pied plugin list</p>
+        {plugins === undefined ? (
+          <p className="muted">loading…</p>
+        ) : (
+          <ul className="checks">
+            {plugins.map((p) => (
+              <li key={p.id} className={p.status === 'loaded' ? '' : 'bad'}>
+                <span className="tag">{p.status === 'loaded' ? 'ok' : 'fail'}</span>
+                <strong>{p.id}</strong> <span className="muted">({p.kind})</span> {p.displayName}
+                {p.reason && <div className="why">{p.reason}</div>}
+              </li>
+            ))}
+          </ul>
+        )}
 
-        <div className="system">
-          <h3>
-            plugins <span className="muted">· pied plugin list</span>
-          </h3>
-          {plugins === undefined ? (
-            <p className="muted">loading…</p>
-          ) : (
-            <ul className="rows">
-              {plugins.map((p) => (
-                <li key={p.id} className={p.status === 'loaded' ? '' : 'bad'}>
-                  <span className="tag">{p.status === 'loaded' ? 'ok' : 'FAIL'}</span>{' '}
-                  <strong>{p.id}</strong> <span className="muted">({p.kind})</span>{' '}
-                  {p.displayName}
-                  {p.reason && <div className="muted why">{p.reason}</div>}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <h3>
-            doctor <span className="muted">· pied doctor</span>
-          </h3>
-          {doctor === undefined ? (
-            <p className="muted">loading…</p>
-          ) : (
-            <ul className="rows">
-              {doctor.checks.map((c) => (
-                <li key={c.id} className={c.status === 'fail' ? 'bad' : c.status === 'warn' ? 'warn' : ''}>
-                  <span className="tag">{c.status}</span> <strong>{c.id}</strong>
-                  <div className="muted why">{c.detail}</div>
-                  {c.fix && (
-                    <div className="why">
-                      <code>{c.fix.command}</code>
-                      {!c.fix.automatable && (
-                        // Saying so matters: this is the boundary of what an AI
-                        // may run on the user's behalf.
-                        <span className="muted"> — run this yourself{c.fix.reason ? `: ${c.fix.reason}` : ''}</span>
-                      )}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <p className="eyebrow">doctor · pied doctor</p>
+        {doctor === undefined ? (
+          <p className="muted">loading…</p>
+        ) : (
+          <ul className="checks">
+            {doctor.checks.map((c) => (
+              <li
+                key={c.id}
+                className={c.status === 'fail' ? 'bad' : c.status === 'warn' ? 'warn' : ''}
+              >
+                <span className="tag">{c.status}</span>
+                <strong>{c.id}</strong>
+                <div className="why">{c.detail}</div>
+                {c.fix && (
+                  <div className="why">
+                    <code>{c.fix.command}</code>
+                    {!c.fix.automatable && (
+                      // Saying so matters: this is the boundary of what an AI may
+                      // run on someone's behalf.
+                      <span> — run this yourself{c.fix.reason ? `: ${c.fix.reason}` : ''}</span>
+                    )}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
-    </div>
+    </Overlay>
   );
 }
 
 export function DiffView({ diff, onClose }: { diff: string; onClose: () => void }) {
   return (
-    <div className="diff-overlay" role="dialog">
-      <div className="diff-panel">
-        <header className="row space">
-          <strong>diff</strong>
-          <button className="ghost" onClick={onClose}>
-            close
-          </button>
-        </header>
-        <pre className="diff">
-          {diff.split('\n').map((l, i) => (
-            <span
-              key={i}
-              className={
-                l.startsWith('+') && !l.startsWith('+++')
-                  ? 'add'
-                  : l.startsWith('-') && !l.startsWith('---')
-                    ? 'del'
-                    : l.startsWith('@@')
-                      ? 'hunk'
-                      : ''
-              }
-            >
-              {l}
-              {'\n'}
-            </span>
-          ))}
-        </pre>
-      </div>
-    </div>
+    <Overlay title="diff" onClose={onClose}>
+      <pre className="diff">
+        {diff.split('\n').map((l, i) => (
+          <span
+            key={i}
+            className={
+              l.startsWith('+') && !l.startsWith('+++')
+                ? 'add'
+                : l.startsWith('-') && !l.startsWith('---')
+                  ? 'del'
+                  : l.startsWith('@@')
+                    ? 'hunk'
+                    : ''
+            }
+          >
+            {l}
+            {'\n'}
+          </span>
+        ))}
+      </pre>
+    </Overlay>
   );
 }
