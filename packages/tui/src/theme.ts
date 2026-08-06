@@ -111,6 +111,10 @@ export const STATE_LOOK: Readonly<Record<AgentState, { glyph: string; tone: Tone
   PROVISIONING: { glyph: '⋯', tone: 'working' },
   RUNNING: { glyph: '✱', tone: 'working' },
   BLOCKED_ON_USER: { glyph: '?', tone: 'needsYou' },
+  // Muted, and not `needsYou`: the conversation is waiting, but it is not
+  // waiting on an answer to anything. Drawing it like a question would put a
+  // prompt on screen that nothing can be typed into.
+  IDLE: { glyph: '·', tone: 'muted' },
   READY_FOR_REVIEW: { glyph: '◍', tone: 'working' },
   AWAITING_APPROVAL: { glyph: '!', tone: 'needsYou' },
   PUBLISHING: { glyph: '↑', tone: 'working' },

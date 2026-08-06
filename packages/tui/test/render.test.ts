@@ -66,6 +66,7 @@ const snapshots: Record<string, StatusSnapshot> = {
             options: ['resolveTarget', 'findTarget'],
           },
         ],
+        queued: [],
       },
       {
         agentId: 't-pub',
@@ -83,6 +84,7 @@ const snapshots: Record<string, StatusSnapshot> = {
           'docs/auth.md',
         ],
         pending: [],
+        queued: [],
       },
     ],
   },
@@ -357,6 +359,46 @@ describe('the drill-in', () => {
     await press(r, ENTER);
     expect(plain(r)).toContain('esc back');
   });
+
+  /**
+   * The pane that made this screen worth two columns.
+   *
+   * A list of names and states answers "which agents exist" and nothing about
+   * what any of them is doing — so the answer had to be opened one agent at a
+   * time. This checks the highlighted agent's own situation is on screen without
+   * stepping into it.
+   */
+  it('shows what the highlighted agent is doing beside the list', async () => {
+    const r = await open();
+    resize(r, 120, 30);
+    await tick();
+    await press(r, ENTER);
+    await type(r, '/agents');
+    await press(r, ENTER);
+    const frame = plain(r);
+    // The first fixture agent is blocked on a question, which outranks anything
+    // else it might have been doing: it is the one thing that will not move.
+    expect(frame).toContain('waiting on you');
+    expect(frame).toContain('Which name?');
+    // Moving the cursor moves the pane with it, onto an agent with a diff.
+    await press(r, DOWN);
+    const second = plain(r);
+    expect(second).toContain('file(s) changed');
+    expect(second).toContain('src/auth/redirect.ts');
+  });
+
+  it('drops the detail pane rather than overflowing a narrow terminal', async () => {
+    const r = await open();
+    resize(r, 60, 20);
+    await tick();
+    await press(r, ENTER);
+    await type(r, '/agents');
+    await press(r, ENTER);
+    const frame = plain(r);
+    expect(frame).toContain('agents');
+    // The list survives; the pane that cannot fit is the one that goes.
+    expect(frame).not.toContain('waiting on you');
+  });
 });
 
 /**
@@ -455,6 +497,31 @@ describe('the frame', () => {
     const r = await open();
     resize(r, cols, rows);
     await tick();
+    await press(r, ENTER);
+    const frame = (r.lastFrame() ?? '').split('\n');
+    expect(frame.length).toBeLessThanOrEqual(rows);
+    for (const line of frame) expect(line.replace(ANSI, '').length).toBeLessThanOrEqual(cols);
+  });
+
+  /**
+   * The agent list, which has the same arithmetic to get wrong twice over.
+   *
+   * Its detail pane is built from an agent's whole history, so its natural height
+   * is unbounded — and the second column only exists above a width threshold, so
+   * both sides of that threshold have to be checked.
+   */
+  it.each([
+    [100, 24],
+    [120, 40],
+    [72, 20],
+    [70, 14],
+    [46, 12],
+  ])('fits the terminal on the agent list at %ix%i', async (cols, rows) => {
+    const r = await open();
+    resize(r, cols, rows);
+    await tick();
+    await press(r, ENTER);
+    await type(r, '/agents');
     await press(r, ENTER);
     const frame = (r.lastFrame() ?? '').split('\n');
     expect(frame.length).toBeLessThanOrEqual(rows);

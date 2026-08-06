@@ -173,7 +173,19 @@ export type AgentEvent =
 
 export interface AgentSession {
   readonly id: string;
-  /** Single-consumer async stream. Ends after `done` or `error`. */
+  /**
+   * Single-consumer async stream.
+   *
+   * `done` ends a *turn*, not the stream: a session that accepts `send` emits
+   * one `done` per turn and stays open for the next. The stream ends when the
+   * session does — after `close()`, or after an `error` it cannot continue from.
+   * A provider must not emit a `done` it did not observe the model reach; the
+   * core treats each one as a completed turn and acts on it.
+   *
+   * This said "ends after `done` or `error`" while `send` had already been
+   * multi-turn for as long as post-validation retries have worked, so nothing
+   * broke — but a conversational session makes the distinction load-bearing.
+   */
   readonly events: AsyncIterable<AgentEvent>;
   /** Add input to a running or idle session (steer / follow-up turn). */
   send(text: string): Promise<void>;

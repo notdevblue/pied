@@ -26,6 +26,7 @@ function agent(id: string, over: Partial<AgentSnapshot> = {}): AgentSnapshot {
     state: 'RUNNING',
     changedFiles: [],
     pending: [],
+    queued: [],
     ...over,
   };
 }
@@ -69,11 +70,30 @@ describe('the feed', () => {
     });
   });
 
-  it('keeps a worker dispatch as a note, not as something you said', () => {
-    const feed = buildFeed(snap({ agents: [agent('a')] }), [
+  /**
+   * A dispatch is attributed to whoever's plan it came from.
+   *
+   * The old line read `dispatched` next to the worker's own name, which said who
+   * was working and never who called it. Direct dispatch is the user; anything the
+   * orchestrator proposed is the orchestrator.
+   */
+  it('attributes a dispatched worker to the plan that called it', () => {
+    const events = [
       ev({ type: 'agent.created', agentId: 'a', planId: 'p', spec: spec('a', 'fix login') }),
-    ]);
-    expect(feed[0]).toMatchObject({ kind: 'note', author: { kind: 'agent', id: 'a' } });
+    ];
+    const fromOrchestrator = buildFeed(
+      snap({
+        agents: [agent('a')],
+        plans: [{ planId: 'p', origin: 'orchestrator', tasks: [spec('a')], status: 'approved' }],
+      }),
+      events,
+    );
+    expect(fromOrchestrator[0]).toMatchObject({ kind: 'note', author: { kind: 'plan' } });
+    expect((fromOrchestrator[0] as { text: string }).text).toContain('Task(fix login)');
+
+    // `pied dispatch` writes no plan of the orchestrator's, so it is the user's.
+    const direct = buildFeed(snap({ agents: [agent('a')] }), events);
+    expect(direct[0]).toMatchObject({ kind: 'note', author: { kind: 'you' } });
   });
 
   it('keeps state changes that matter and drops the rest', () => {
@@ -83,6 +103,15 @@ describe('the feed', () => {
     ]);
     expect(kept).toHaveLength(1);
     expect(kept[0]).toMatchObject({ kind: 'note', tone: 'ok' });
+    // A worker's outcome hangs off the call that started it.
+    expect((kept[0] as { text: string }).text).toContain('⎿');
+  });
+
+  it('does not hang an orchestrator\'s own ending off a call nothing made', () => {
+    const kept = buildFeed(snap({ agents: [agent('o', { kind: 'orchestrator' })] }), [
+      ev({ type: 'agent.state', agentId: 'o', from: 'RUNNING', to: 'COMPLETED' }),
+    ]);
+    expect((kept[0] as { text: string }).text).not.toContain('⎿');
   });
 
   /**

@@ -179,6 +179,7 @@ function toCommand(type: Command['type'], params: Record<string, unknown>): Comm
         type: 'plan.request',
         request: params['request'] as string,
         ...(params['model'] !== undefined ? { model: params['model'] as string } : {}),
+        ...(params['fresh'] === true ? { fresh: true } : {}),
       };
     case 'plan.propose':
       return {

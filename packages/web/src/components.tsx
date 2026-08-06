@@ -26,11 +26,19 @@ export function PlanBox({
     >
       <input
         value={text}
-        placeholder="what needs doing? the orchestrator will split it into a plan you approve"
+        placeholder={
+          busy
+            ? 'it is working — anything you say now is handed over when the turn ends'
+            : 'what needs doing? every message continues the same conversation'
+        }
         onChange={(e) => setText(e.target.value)}
       />
-      <button className="primary" type="submit" disabled={busy}>
-        {busy ? 'planning...' : 'plan'}
+      {/* Never disabled. Being unable to type while it works is the thing that
+          made every message a new session in the first place: a person who has
+          more to say has to be able to say it, and the core decides whether that
+          is a new turn or a message queued behind this one. */}
+      <button className="primary" type="submit">
+        {busy ? 'queue' : 'send'}
       </button>
     </form>
   );
@@ -123,10 +131,32 @@ export function AgentTab({
         </div>
       </header>
 
+      {agent.kind === 'orchestrator' && agent.state === 'IDLE' && (
+        <div className="notice">
+          Waiting for you. Any proposal it made is at the top of the page, and nothing runs until
+          you approve it — say something else here and it carries on from where you left off.
+        </div>
+      )}
+
       {agent.kind === 'orchestrator' && agent.state === 'COMPLETED' && (
         <div className="notice ok">
-          Planning finished. The proposal is at the top of the page — nothing runs until you
-          approve it.
+          This conversation is finished. Any proposal it made is at the top of the page — nothing
+          runs until you approve it.
+        </div>
+      )}
+
+      {/* Said but not read yet. Without this a message typed while the agent was
+          working looks exactly like one that was ignored. */}
+      {agent.queued.length > 0 && (
+        <div className="notice">
+          {agent.queued.length === 1
+            ? 'One message is waiting to be handed over when the current turn ends:'
+            : `${agent.queued.length} messages are waiting to be handed over when the current turn ends:`}
+          <ul>
+            {agent.queued.map((m) => (
+              <li key={m.messageId}>{m.text}</li>
+            ))}
+          </ul>
         </div>
       )}
 

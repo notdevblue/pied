@@ -16,10 +16,18 @@ import { dirname, join } from 'node:path';
  *   {kind:'approve', command}          -> a permission prompt; blocks until respond()
  *   {kind:'write', path, content}      -> writes a file inside the workspace
  *   {kind:'bash', command}             -> evaluated against the guard policy
+ *   {kind:'call', name, input}         -> calls a host tool the engine handed us
  *   {kind:'done', structuredOutput?}   -> structuredOutput drives orchestrator tests
  *
  * PIED_FAKE_SCRIPT_ORCHESTRATOR overrides the script for a read-only session, so
  * one test run can drive the orchestrator and its workers differently.
+ * PIED_FAKE_SCRIPT_SEND scripts the turn a `send` starts, which is how a test
+ * drives a second turn of a conversation instead of only seeing that one arrived.
+ *
+ * PIED_FAKE_NO_CONVERSE=1 drops `customTools` and `steer`, which is what a
+ * weaker provider looks like — `codex` is exactly this shape. The engine then
+ * takes the output-schema route, so both orchestrator paths are testable without
+ * branching on a provider id anywhere in the core.
  */
 
 class Queue {
@@ -207,6 +215,37 @@ class FakeSession {
             this.events.push({ kind: 'text', text: `acknowledged: ${answer}` });
             break;
           }
+          // A host tool, run for real. Registering one is not the same as the
+          // model being able to call it, and the conversational orchestrator
+          // proposes its plan this way — so a test that never calls a tool would
+          // not be testing that path at all.
+          case 'call': {
+            const tool = (this.spec.tools ?? []).find((t) => t.definition.name === step.name);
+            if (!tool) {
+              this.events.push({ kind: 'text', text: `no such tool: ${step.name}` });
+              break;
+            }
+            this.events.push({ kind: 'tool', name: step.name, input: step.input, status: 'start' });
+            try {
+              const result = await tool.run(step.input);
+              this.events.push({
+                kind: 'tool',
+                name: step.name,
+                input: step.input,
+                status: 'ok',
+                result: JSON.stringify(result),
+              });
+            } catch (err) {
+              this.events.push({
+                kind: 'tool',
+                name: step.name,
+                input: step.input,
+                status: 'error',
+                result: String(err),
+              });
+            }
+            break;
+          }
           case 'done':
             this.events.push({
               kind: 'done',
@@ -224,8 +263,21 @@ class FakeSession {
     }
   }
 
+  /**
+   * A follow-up turn.
+   *
+   * The echo is what lets a test see *which* message arrived and in what order,
+   * which is the whole question when several were queued behind one turn. The
+   * `done` after it is what makes it a turn rather than a monologue — without it
+   * the engine would never learn the session went idle again.
+   */
   async send(text) {
     this.events.push({ kind: 'text', text: `received: ${text}` });
+    const scripted = process.env['PIED_FAKE_SCRIPT_SEND'];
+    if (scripted) {
+      await this.#steps(JSON.parse(scripted));
+      return;
+    }
     this.events.push({ kind: 'done' });
   }
 
@@ -248,6 +300,10 @@ class FakeSession {
 export default {
   apiVersion: 1,
   createAdapter() {
+    // Both halves move together, because together they are what the engine reads
+    // as "this provider can hold a conversation". Splitting them here would let a
+    // test pass against a combination no real provider has.
+    const converse = process.env['PIED_FAKE_NO_CONVERSE'] !== '1';
     return {
       capabilities: {
         midRunQuestions: true,
@@ -256,9 +312,9 @@ export default {
         // become ORPHANED. Park needs the opposite, and refuses without it.
         resume: process.env['PIED_FAKE_RESUME'] === '1',
         interrupt: true,
-        steer: true,
+        steer: converse,
         structuredOutput: true,
-        customTools: true,
+        customTools: converse,
         guard: 'native',
       },
       async probe() {

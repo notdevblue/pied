@@ -19,6 +19,17 @@ export type AgentState =
   | 'PROVISIONING'
   | 'RUNNING'
   | 'BLOCKED_ON_USER'
+  /**
+   * A turn ended, the session is still open, and nothing was asked.
+   *
+   * The conversational orchestrator rests here between turns. Not
+   * BLOCKED_ON_USER, which every surface draws as a question waiting to be
+   * answered — there is no requestId here and nothing to answer, so reusing it
+   * would make the log claim a question exists. Not COMPLETED either: that is
+   * terminal and holds no session, and the next thing the user says continues
+   * this one.
+   */
+  | 'IDLE'
   | 'READY_FOR_REVIEW'
   | 'AWAITING_APPROVAL'
   | 'PUBLISHING'
@@ -55,6 +66,7 @@ export const AGENT_STATES: readonly AgentState[] = [
   'PROVISIONING',
   'RUNNING',
   'BLOCKED_ON_USER',
+  'IDLE',
   'READY_FOR_REVIEW',
   'AWAITING_APPROVAL',
   'PUBLISHING',
@@ -81,6 +93,9 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   PROVISIONING: ['RUNNING', 'FAILED', 'DISCARDED'],
   RUNNING: [
     'BLOCKED_ON_USER',
+    // A conversational orchestrator's turn ends here rather than in COMPLETED:
+    // its session stays open for whatever the user says next.
+    'IDLE',
     'READY_FOR_REVIEW',
     // A finished turn goes here first when the task named a `validateCommand`.
     // Reaching READY_FOR_REVIEW before the check ran would let a UI say "ready"
@@ -94,6 +109,7 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   ],
   BLOCKED_ON_USER: [
     'RUNNING',
+    'IDLE',
     'READY_FOR_REVIEW',
     'ORPHANED',
     'PARKED',
@@ -101,6 +117,11 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
     'FAILED',
     'DISCARDED',
   ],
+  // A question can still arrive here: the user's next message starts a turn, and
+  // BLOCKED_ON_USER is where that turn goes if the orchestrator asks something.
+  // COMPLETED is how a conversation ends — `/new` closes this one and opens
+  // another rather than leaving two sessions answering the same person.
+  IDLE: ['RUNNING', 'BLOCKED_ON_USER', 'ORPHANED', 'COMPLETED', 'FAILED', 'DISCARDED'],
   READY_FOR_REVIEW: [
     'AWAITING_APPROVAL',
     // The core runs `validateCommand` from here before anything reaches review.
@@ -146,6 +167,10 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
  * worth putting a button on. Shared rather than duplicated per surface — the
  * browser and the terminal drive one daemon, and a button that exists in one
  * and not the other is how an observer becomes a different product.
+ *
+ * IDLE is absent on purpose. Park means "the lease is held and the work is
+ * intact"; the only agent that rests in IDLE is the orchestrator, which has no
+ * workspace and no work on disk, so there is nothing for a park to preserve.
  */
 export const PARKABLE: readonly AgentState[] = ['RUNNING', 'BLOCKED_ON_USER', 'REVALIDATING'];
 

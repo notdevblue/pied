@@ -62,6 +62,10 @@ body {
   font-size: 11px; padding: 0 6px; font-weight: 600;
 }
 
+/* IDLE and PARKED fall through to the muted default on purpose: both mean
+   nothing is running and nobody is being waited on. Colouring IDLE like
+   BLOCKED_ON_USER would put a warning next to a conversation that has no
+   question in it. */
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.state-RUNNING, .dot.state-REVALIDATING { background: var(--accent); }
 .dot.state-BLOCKED_ON_USER, .dot.state-AWAITING_APPROVAL { background: var(--warn); }

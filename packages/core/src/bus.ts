@@ -69,7 +69,7 @@ export class CommandBus {
     const engine = this.#engine;
     switch (command.type) {
       case 'plan.request':
-        return engine.requestPlan(command.request, origin, command.model);
+        return engine.requestPlan(command.request, origin, command.model, command.fresh);
       case 'plan.propose':
         return engine.proposePlan(command.tasks, origin, command.note);
       case 'plan.approve':

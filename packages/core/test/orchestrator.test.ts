@@ -139,7 +139,14 @@ describe('plan parsing', () => {
 describe('orchestrator', () => {
   let sandbox: Sandbox;
   let runtime: Runtime | undefined;
-  const saved = { home: process.env['PIED_HOME'], w: process.env['PIED_FAKE_SCRIPT'], o: process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] };
+  const saved = {
+    home: process.env['PIED_HOME'],
+    w: process.env['PIED_FAKE_SCRIPT'],
+    o: process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'],
+    s: process.env['PIED_FAKE_SCRIPT_SEND'],
+    n: process.env['PIED_FAKE_NO_CONVERSE'],
+    r: process.env['PIED_FAKE_RESUME'],
+  };
 
   beforeEach(() => {
     sandbox = makeSandbox();
@@ -153,6 +160,9 @@ describe('orchestrator', () => {
       ['PIED_HOME', saved.home],
       ['PIED_FAKE_SCRIPT', saved.w],
       ['PIED_FAKE_SCRIPT_ORCHESTRATOR', saved.o],
+      ['PIED_FAKE_SCRIPT_SEND', saved.s],
+      ['PIED_FAKE_NO_CONVERSE', saved.n],
+      ['PIED_FAKE_RESUME', saved.r],
     ] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -173,8 +183,9 @@ describe('orchestrator', () => {
     process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
       { kind: 'session', providerSessionId: 'orch-1' },
       {
-        kind: 'done',
-        structuredOutput: {
+        kind: 'call',
+        name: 'propose_plan',
+        input: {
           note: 'two unrelated files, so two agents',
           tasks: [
             { title: 'fix alpha', instruction: 'edit alpha.txt', expectedFiles: ['alpha.txt'] },
@@ -182,6 +193,8 @@ describe('orchestrator', () => {
           ],
         },
       },
+      { kind: 'text', text: 'split it by file' },
+      { kind: 'done' },
     ]);
     process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
       { kind: 'session', providerSessionId: 'w' },
@@ -203,9 +216,15 @@ describe('orchestrator', () => {
 
     const orch = agentOf(planned, agentId);
     expect(orch.kind).toBe('orchestrator');
-    // It planned and stopped; it has nothing to publish and no workspace.
-    expect(orch.state).toBe('COMPLETED');
     expect(orch.workspaceRoot).toBeUndefined();
+    // Proposing is something it did, not the end of it: the conversation is still
+    // there to be corrected. COMPLETED here would mean the only way to say "no,
+    // split it the other way" is to start again from nothing.
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'IDLE',
+      'the orchestrator to go idle with its session intact',
+    );
 
     const plan = planned.plans.find((p) => p.status === 'proposed')!;
     expect(plan.origin).toBe('orchestrator');
@@ -234,7 +253,16 @@ describe('orchestrator', () => {
     );
   });
 
-  it('fails loudly when the plan comes back malformed', async () => {
+  /**
+   * The weaker provider's route, which is the one `codex` takes.
+   *
+   * `customTools` and `steer` are what the engine reads as "can hold a
+   * conversation"; without them the plan has to come back as the shape of the
+   * final message, and a malformed one has nowhere to go but FAILED — there is no
+   * session left that could be told to try again.
+   */
+  it('fails loudly when a schema-only provider returns a malformed plan', async () => {
+    process.env['PIED_FAKE_NO_CONVERSE'] = '1';
     process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
       { kind: 'session', providerSessionId: 'orch-2' },
       { kind: 'done', structuredOutput: { tasks: [{ title: 'no instruction here' }] } },
@@ -256,13 +284,64 @@ describe('orchestrator', () => {
     expect(errors.at(-1)?.event).toMatchObject({ message: expect.stringContaining('instruction') });
   });
 
+  it('still proposes and stops on a schema-only provider', async () => {
+    // The path that existed before conversations did, unchanged. A provider that
+    // cannot converse must not lose the orchestrator — it just gets the version
+    // that answers once.
+    process.env['PIED_FAKE_NO_CONVERSE'] = '1';
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-schema' },
+      { kind: 'done', structuredOutput: { tasks: [{ title: 't', instruction: 'do t' }] } },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'plan.request', request: 'do it' }, 'cli');
+    const done = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'COMPLETED',
+      'the one-shot orchestrator to finish',
+    );
+    expect(done.plans.filter((p) => p.status === 'proposed')).toHaveLength(1);
+  });
+
+  /**
+   * A bad plan from a session that can be told about it.
+   *
+   * The refusal is the same — nothing is partially accepted — but the consequence
+   * is not: the tool answers with the error and the conversation carries on, which
+   * is the one thing the schema route cannot do.
+   */
+  it('hands a malformed plan back to a conversation instead of killing it', async () => {
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-bad' },
+      { kind: 'call', name: 'propose_plan', input: { tasks: [{ title: 'no instruction' }] } },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'plan.request', request: 'do it' }, 'cli');
+    const after = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'IDLE',
+      'the conversation to survive a rejected plan',
+    );
+    expect(after.plans).toHaveLength(0);
+
+    const toolResult = rt.engine
+      .events(0)
+      .map((e) => e.event)
+      .find((e) => e.type === 'agent.tool' && e.name === 'propose_plan' && e.status === 'ok');
+    expect((toolResult as { result?: string } | undefined)?.result).toContain('instruction');
+  });
+
   it('hands extension-contributed tools and MCP servers to the session', async () => {
     // Registering a contribution is not enough — it has to reach the model, or
     // the extension silently does nothing. The fixture extension registers
     // `fixture_tool` and an MCP server; the fake provider echoes what it got.
     process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
       { kind: 'session', providerSessionId: 'orch-tools' },
-      { kind: 'done', structuredOutput: { tasks: [{ title: 't', instruction: 'i' }] } },
+      { kind: 'call', name: 'propose_plan', input: { tasks: [{ title: 't', instruction: 'i' }] } },
+      { kind: 'done' },
     ]);
     const rt = await boot();
     await rt.bus.execute({ type: 'plan.request', request: 'plan it' }, 'cli');
@@ -279,12 +358,16 @@ describe('orchestrator', () => {
     expect(echoed, 'the fake provider should have reported its spec').toBeDefined();
     expect((echoed as { text: string }).text).toContain('fixture_tool');
     expect((echoed as { text: string }).text).toContain('fixture-mcp');
+    // An extension's tool does not displace the plan tool, and neither displaces
+    // the other: the model has to be able to reach both in one session.
+    expect((echoed as { text: string }).text).toContain('propose_plan');
   });
 
   it('runs read-only, so the orchestrator cannot touch the checkout', async () => {
     process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
       { kind: 'session', providerSessionId: 'orch-3' },
-      { kind: 'done', structuredOutput: { tasks: [{ title: 't', instruction: 'i' }] } },
+      { kind: 'call', name: 'propose_plan', input: { tasks: [{ title: 't', instruction: 'i' }] } },
+      { kind: 'done' },
     ]);
     const rt = await boot();
     await rt.bus.execute({ type: 'plan.request', request: 'plan it' }, 'cli');
@@ -295,6 +378,207 @@ describe('orchestrator', () => {
     );
     // The project directory is the orchestrator's cwd; nothing may have changed.
     expect(git(sandbox.work, ['status', '--porcelain'])).toBe('');
+  });
+
+  /**
+   * The behaviour this whole path exists for.
+   *
+   * Every message used to open its own session, which meant the orchestrator
+   * could not be corrected — only re-asked with more words, by something that had
+   * never heard the first attempt.
+   */
+  it('continues one conversation instead of starting a session per message', async () => {
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-talk' },
+      { kind: 'text', text: 'this looks like one task, not three' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const first = await rt.bus.execute({ type: 'plan.request', request: 'clean up the auth code' }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, first.agentId).state === 'IDLE',
+      'the first turn to end',
+    );
+
+    const second = await rt.bus.execute({ type: 'plan.request', request: 'no, split it by package' }, 'cli');
+    expect(second.agentId, 'a follow-up must reach the same session').toBe(first.agentId);
+    expect((await rt.engine.status()).agents.filter((a) => a.kind === 'orchestrator')).toHaveLength(1);
+
+    // The session was actually told, not just recorded as told.
+    await waitFor(
+      () => rt.engine.status(),
+      () =>
+        rt.engine
+          .events(0)
+          .some(
+            (e) =>
+              e.event.type === 'agent.output' && e.event.text === 'received: no, split it by package',
+          ),
+      'the provider to receive the follow-up',
+    );
+    // And nothing is left owed.
+    expect(agentOf(await rt.engine.status(), first.agentId).queued).toHaveLength(0);
+  });
+
+  /**
+   * Typing while it is still answering.
+   *
+   * The provider would take the message now — that is what `steer` means — but a
+   * sentence dropped into the middle of a turn is not what a person typing is
+   * doing; they are saying the next thing. It is durable in between, so a crash
+   * cannot swallow it, and it is visible while it waits, because a message that
+   * will not be read for two minutes otherwise looks like one that was ignored.
+   */
+  it('queues a message sent mid-turn and hands it over when the turn ends', async () => {
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-queue' },
+      { kind: 'ask', question: 'which package?' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'plan.request', request: 'start' }, 'cli');
+    const blocked = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the orchestrator to ask something',
+    );
+    const requestId = agentOf(blocked, agentId).pending[0]!.requestId;
+
+    await rt.bus.execute({ type: 'plan.request', request: 'actually, wait' }, 'cli');
+    const queued = agentOf(await rt.engine.status(), agentId).queued;
+    expect(queued, 'a mid-turn message waits rather than interrupting').toHaveLength(1);
+    expect(queued[0]?.text).toBe('actually, wait');
+    // Not delivered yet, so nothing has been told to the provider.
+    expect(
+      rt.engine
+        .events(0)
+        .some((e) => e.event.type === 'agent.output' && e.event.text.startsWith('received:')),
+    ).toBe(false);
+
+    await rt.bus.execute({ type: 'agent.answer', agentId, requestId, text: 'the auth one' }, 'cli');
+
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).queued.length === 0,
+      'the queued message to be handed over at the turn boundary',
+    );
+    expect(
+      rt.engine
+        .events(0)
+        .some(
+          (e) => e.event.type === 'agent.output' && e.event.text === 'received: actually, wait',
+        ),
+    ).toBe(true);
+  });
+
+  it('starts a new conversation on request and closes the old one', async () => {
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-fresh' },
+      { kind: 'text', text: 'thinking about it' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const first = await rt.bus.execute({ type: 'plan.request', request: 'one' }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, first.agentId).state === 'IDLE',
+      'the first conversation to settle',
+    );
+
+    const second = await rt.bus.execute(
+      { type: 'plan.request', request: 'forget that, start over', fresh: true },
+      'cli',
+    );
+    expect(second.agentId).not.toBe(first.agentId);
+    // COMPLETED, not DISCARDED: nothing was thrown away and no lease was held.
+    // Its transcript is where the user goes to read what was already decided.
+    expect(agentOf(await rt.engine.status(), first.agentId).state).toBe('COMPLETED');
+  });
+
+  /**
+   * A restart must not end the conversation.
+   *
+   * IDLE is where it waits, and leaving that state out of recovery would orphan it
+   * on every restart — so the next thing the user typed would open a fresh session
+   * with none of the conversation in it, which is the behaviour this replaced.
+   */
+  it('re-attaches an idle conversation across a daemon restart', async () => {
+    process.env['PIED_FAKE_RESUME'] = '1';
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-restart' },
+      { kind: 'text', text: 'had a look' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'plan.request', request: 'have a look' }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'IDLE',
+      'the conversation to go idle',
+    );
+
+    await rt.dispose();
+    runtime = undefined;
+    const again = await boot();
+
+    const recovered = await waitFor(
+      () => again.engine.status(),
+      (s) => agentOf(s, agentId).state !== 'ORPHANED',
+      'the conversation to come back',
+    );
+    expect(agentOf(recovered, agentId).state).not.toBe('ORPHANED');
+
+    // Still the same conversation, and still able to hear something new.
+    const next = await again.bus.execute({ type: 'plan.request', request: 'still here?' }, 'cli');
+    expect(next.agentId).toBe(agentId);
+  });
+
+  /**
+   * A message the daemon died holding.
+   *
+   * It is durable so that this case is recoverable, which only means anything if
+   * something actually recovers it. Recovery used to re-attach the session and
+   * stop there, so the message stayed in the projection for good — visible,
+   * never handed over, with a comment claiming a re-attach would deliver it.
+   */
+  it('delivers a message the restart was still holding', async () => {
+    process.env['PIED_FAKE_RESUME'] = '1';
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-owed' },
+      { kind: 'ask', question: 'which package?' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'plan.request', request: 'start' }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).pending.length > 0,
+      'the orchestrator to ask something',
+    );
+    // Queued behind a turn that never finishes, because the daemon goes away.
+    await rt.bus.execute({ type: 'plan.request', request: 'the auth one' }, 'cli');
+    expect(agentOf(await rt.engine.status(), agentId).queued).toHaveLength(1);
+
+    await rt.dispose();
+    runtime = undefined;
+    const again = await boot();
+
+    await waitFor(
+      () => again.engine.status(),
+      (s) => agentOf(s, agentId).queued.length === 0,
+      'the owed message to be handed over after recovery',
+    );
+    expect(
+      again.engine
+        .events(0)
+        .some((e) => e.event.type === 'agent.output' && e.event.text === 'received: the auth one'),
+    ).toBe(true);
   });
 });
 

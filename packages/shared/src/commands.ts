@@ -34,6 +34,14 @@ export interface AgentSnapshot {
     readonly text: string;
     readonly options?: readonly string[];
   }[];
+  /**
+   * What the user said while a turn was running, not yet handed over.
+   *
+   * Shown rather than hidden: a message that will not be read for two minutes
+   * looks exactly like one that was ignored, and the difference is the whole
+   * reason it is durable.
+   */
+  readonly queued: readonly { readonly messageId: string; readonly text: string }[];
 }
 
 export interface PlanSnapshot {
@@ -67,16 +75,32 @@ export interface StatusSnapshot {
 
 export type Command =
   /**
-   * Hand a request to the orchestrator. It reads the project read-only and
-   * produces a plan proposal — it never dispatches. Approving the proposal is a
-   * separate, human-gated command, which is why this one is safe to expose to
-   * MCP.
+   * Say something to the orchestrator. It reads the project read-only and
+   * proposes plans — it never dispatches. Approving a proposal is a separate,
+   * human-gated command, which is why this one is safe to expose to MCP.
+   *
+   * One conversation, not one session per message. When a live orchestrator
+   * already has this project, the text continues it: that is what makes a
+   * follow-up ("no, split it by package") mean anything, and it is why there is
+   * no second command for "reply to the orchestrator" — a fourth way to send a
+   * sentence is a fourth thing that can drift between surfaces. A message that
+   * arrives mid-turn waits for the turn to end rather than being dropped.
+   *
+   * `fresh` starts a new conversation instead, closing the current one. Without
+   * it there would be no way back from a thread that has gone wrong except
+   * discarding the agent by id, which is a worse thing to ask of a person who
+   * just wants to start over.
    *
    * Named for what comes back, not for the act of asking: `ask` already means
    * the other direction everywhere else here — an agent asking the user a
    * question, answered with `agent.answer`.
    */
-  | { readonly type: 'plan.request'; readonly request: string; readonly model?: string }
+  | {
+      readonly type: 'plan.request';
+      readonly request: string;
+      readonly model?: string;
+      readonly fresh?: boolean;
+    }
   | { readonly type: 'plan.propose'; readonly tasks: readonly TaskSpec[]; readonly note?: string }
   | { readonly type: 'plan.approve'; readonly planId: string }
   | { readonly type: 'plan.reject'; readonly planId: string; readonly reason?: string }

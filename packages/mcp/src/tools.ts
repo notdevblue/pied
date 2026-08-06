@@ -51,17 +51,23 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: 'plan_request',
     description:
-      'Ask the orchestrator to analyze a request and produce a plan. The plan must be approved by a human before agents are dispatched. Use this to propose work without committing resources.',
+      'Say something to the orchestrator, which reads the project and proposes plans. Continues the conversation this project is already having rather than starting a new one, so use it to follow up, correct a proposal, or answer a point it raised — not only to open a topic. Any plan it proposes must be approved by a human before agents are dispatched, so this commits no resources.',
     inputSchema: {
       type: 'object',
       properties: {
         request: {
           type: 'string',
-          description: 'What you want done, in natural language',
+          description: 'What you want done or what you want to say, in natural language',
         },
         model: {
           type: 'string',
-          description: 'Optional model override for the orchestrator',
+          description:
+            'Optional model override. Only takes effect on a new conversation — a session that is already running cannot change model.',
+        },
+        fresh: {
+          type: 'boolean',
+          description:
+            'Start a new conversation instead of continuing the current one, ending it. Use only when the existing thread is genuinely finished or has gone off track: it discards the context the orchestrator has built up about this project.',
         },
       },
       required: ['request'],

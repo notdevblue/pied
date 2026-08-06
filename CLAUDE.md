@@ -202,6 +202,44 @@ packages/
   nobody chose that; reusing it for a deliberate stop would make the log claim
   an accident. `Engine.park` refuses when the provider cannot resume, because a
   parked agent that can never re-attach is a discard wearing a friendlier name.
+- **`IDLE` is a fourth thing again: a live session with nothing pending.** The
+  conversational orchestrator rests there. Not `BLOCKED_ON_USER` — every surface
+  draws that as a question waiting to be answered (`theme.ts` gives it `?` and
+  the needs-you tone), and there is no requestId here, so the log would be
+  claiming a question exists. Not `COMPLETED`, which is terminal and holds no
+  session. Absent from `PARKABLE` on purpose: park means "the lease is held and
+  the work is intact", and the only agent that idles has no workspace and no work
+  on disk. Present in `#recoverAgents`'s `revivable`, because leaving it out
+  orphans the conversation on every restart — which is the behaviour the state
+  was added to end.
+- **A session is removed from `#sessions` *before* it is closed.** Closing ends
+  the event stream, `#pump` reaches the end of it, and `#onStreamEnd` has to
+  decide whether that was deliberate — the only thing it can go on is whether
+  this is still the session on record. The other order leaves a window where
+  `park`'s own close looks exactly like a provider dying: measured, not
+  theorised, the agent went ORPHANED inside `park` and the PARKED transition that
+  followed was rejected as illegal. `#closeSession` is the one way to do it.
+- **`#onStreamEnd` asks the transition table whether ORPHANED is even the right
+  answer.** `AWAITING_APPROVAL`, `READY_FOR_REVIEW` and `NEEDS_REBASE` have no
+  ORPHANED edge, and that is information rather than an omission: at those points
+  nothing is waiting on the session — the work is on disk and publishing is the
+  core's own git call. Forcing it through would demote work that is ready into
+  work that looks lost, and letting `#safeTransition` swallow the illegal
+  transition would drop the one line saying where the session went. So it
+  transitions where that is legal and logs where it is not.
+- **A message the daemon died holding is delivered by the re-attach.** Durability
+  only means something if something recovers it; `#reattach` used to start the
+  pump and stop, so a queued message survived the restart, stayed visible, and was
+  never handed over. That is the whole point of writing it down, so the recovery
+  path is where it gets paid.
+- **`provider-claude` emits `done` per turn and never at stream end.** `done`
+  ends a *turn*; the stream ending means the session is over. It used to push one
+  more after its `for await` loop, which in streaming-input mode can only run
+  when the session is already gone — so a conversation would have seen a
+  duplicate turn completion, and a mid-turn SDK death would have been reported as
+  a turn that finished. `plugin-api` says so now; the comment there claimed the
+  stream ends after `done`, which stopped being true as soon as post-validation
+  retries worked.
 - **`#workspaces` is a cache and the projection is the record.** Reading only
   the map made a restarted daemon unable to find a lease it still held, so
   `discard` reported success and left the worktree behind. `#workspaceFor`
@@ -328,6 +366,33 @@ packages/
   `/agents`. Four agents at once stay legible because most of what they do is
   not worth a line. Gate cards come from the snapshot and never from history,
   so an answered question leaves no dead card with live keys on it.
+- **A dispatched worker is drawn as `⏺ Task(…)` with `⎿ …` under it, and
+  attributed to whoever's plan called it.** Borrowed from Claude Code's subagent
+  lines on purpose: it is the same relationship — something was called, it worked
+  out of sight, one line came back. The old text was `dispatched` next to the
+  worker's own name, which said who was working and never that the orchestrator
+  was what called it. A `pied dispatch` is attributed to the user instead, because
+  it was. Only `OUTCOME` states get the result glyph: an orphan or a rebase is
+  still going, and a discard is what a person decided about the task rather than
+  what the task came back with.
+- **`/agents` is two panes, like the directory browser.** A list of names and
+  states answers "which agents exist" and nothing about what any of them is
+  doing, so the only way to find out was to open each one — four round trips to
+  answer one question with four agents running. The right pane is the highlighted
+  agent's own situation, in the same place the browser puts the contents of the
+  folder under the cursor, and `agentSummary` is the one line at the top of it:
+  the tool it is running now versus the last one it ran, which is the difference
+  between working and hung. Arrows split by axis there (`↑↓` move, `→` steps in,
+  `←` comes out) because that is what two panes and a cursor mean everywhere
+  else. The state name comes back into the row below the width threshold, where
+  there is no pane to carry it — a glyph is enough beside the full story and not
+  enough alone. The pane is built as a flat array and clipped to the exact
+  height, because its natural height is an agent's whole history and ink answers
+  an overflowing box by dropping its top row.
+- **One `listCursor` drives two lists, so it is clamped where it is read.** It
+  used to be clamped once, to the project count, and then handed to the agent
+  list as well: with one project registered, the agent cursor could not move at
+  all. Neither list may clamp on the other's length.
 - **A gate card is pinned under its own divider, not scrolled with the feed.**
   Inline, the one thing on screen that needed a decision looked exactly like
   everything the agents happened to say, and scrolled off as they said more.
@@ -477,23 +542,50 @@ stdout carries payloads, stderr carries logs — `pied x --json | jq` is safe.
 ## The orchestrator
 
 It is not a separate mechanism — it is an ordinary agent session with three
-differences, which is why it needed no new UI, no new event types, and no
-provider-specific tool API:
+differences, which is why it needed no new UI and no provider-specific tool API:
 
 - **No workspace.** It runs in the real checkout, because planning against a
   worktree would mean reading a copy of the project instead of the project.
 - **Read-only guard** (`GuardPolicy.readOnly`). Since there is no isolation to
   fall back on, the mutating tools are refused by name — there is no `Bash`
   invocation clever enough to get around `Bash` not being available.
-- **An output schema** (`orchestrator/plan-schema.ts`). The plan comes back as
-  validated JSON rather than prose, so any provider that can honour a JSON
-  Schema can host it. `capabilities.structuredOutput` gates that.
+- **A way to hand a plan back**, which is one of two things depending on the
+  provider. See below.
 
 It proposes and stops. `plan.approve` is what creates agents, and MCP cannot
 call it — an external AI can suggest five agents but not start them.
 
 `parsePlan` throws on a malformed plan instead of skipping the bad task. Telling
 the user five agents are coming when four are is worse than failing.
+
+**One conversation per project, not one session per sentence.** Every
+`plan.request` used to open its own orchestrator, so the thing could not be
+corrected — only re-asked, with more words, by something that had never heard
+the first attempt; and a second message sent while the first was still being
+answered produced two sessions racing to propose two plans about one request.
+`requestPlan` now routes into the live session, `IDLE` is where it waits between
+turns, and `fresh: true` is how a person starts over. Nothing about the gate
+changed: it still only proposes.
+
+**A message that arrives mid-turn waits for the turn to end.** The provider
+would take it now — that is what `capabilities.steer` means — but a sentence
+dropped into the middle of a turn is not what a person typing is doing; they are
+saying the next thing. It is durable while it waits (`agent.messageQueued` →
+`agent.messageDelivered`) because an in-memory queue loses exactly the sentence
+somebody was waiting on, and it is visible while it waits because a message that
+will not be read for two minutes otherwise looks like one that was ignored.
+
+**Two routes to a plan, chosen by capability and never by provider id.** A
+provider with `customTools && steer` gets `propose_plan` as a tool
+(`orchestrator/plan-tool.ts`) and turns that may end in prose. Anything else
+keeps the original `outputSchema` route (`capabilities.structuredOutput`), which
+is one-shot and unchanged — `codex` is that shape, and dropping the schema route
+would have taken the orchestrator away from it entirely. The split exists
+because an output schema makes *every* turn a plan: asked "what does this
+package do", a schema-bound orchestrator has no legal answer, so it invents work
+or fails to match and dies. A malformed plan is refused identically on both
+routes; only the consequence differs, because on the tool route there is still a
+session that can be told.
 
 ## What is left
 

@@ -130,6 +130,29 @@ const NOTABLE: Partial<Record<string, Tone>> = {
   DISCARDED: 'plain',
 };
 
+/**
+ * Which of those are the task's *own* ending rather than a step in it.
+ *
+ * Only these get the result glyph. Orphaned and needs-rebase are still going, and
+ * drawing either as an outcome would say the work is over when it is waiting for
+ * someone. DISCARDED is out for a different reason: it is what a person decided
+ * about the task, not what the task came back with — the same distinction PARKED
+ * exists to keep away from ORPHANED.
+ */
+const OUTCOME = new Set(['PUBLISHED', 'COMPLETED', 'FAILED']);
+
+/**
+ * A dispatched agent, and its result under it.
+ *
+ * `⏺ Task(…)` / `⎿ …` is the shape Claude Code uses for a subagent, and it is
+ * borrowed on purpose: it is the same relationship — something was called, it did
+ * work out of sight, and one line came back. The old text was `dispatched` next
+ * to the worker's own name, which said who but never that the orchestrator was
+ * the one that called it.
+ */
+const CALL = '⏺';
+const RESULT = '⎿';
+
 export function buildFeed(
   snapshot: StatusSnapshot,
   events: readonly StoredEvent<DomainEvent>[],
@@ -149,18 +172,22 @@ export function buildFeed(
       case 'agent.created': {
         // The orchestrator's instruction *is* what the user asked for, so it is
         // shown as theirs rather than as a task that was dispatched.
-        const orchestrator = (e.kind ?? 'worker') === 'orchestrator';
-        out.push(
-          orchestrator
-            ? { kind: 'said', key, author: { kind: 'you' }, text: e.spec.instruction }
-            : {
-                kind: 'note',
-                key,
-                author: { kind: 'agent', id: e.agentId, label: agentLabel(e.spec) },
-                text: 'dispatched',
-                tone: 'plain',
-              },
-        );
+        if ((e.kind ?? 'worker') === 'orchestrator') {
+          out.push({ kind: 'said', key, author: { kind: 'you' }, text: e.spec.instruction });
+          break;
+        }
+        // Attributed to whoever's plan this came from. A `pied dispatch` is the
+        // user calling a worker directly; anything the orchestrator proposed is
+        // the orchestrator calling one, which is the thing the old line could
+        // not say.
+        const from = snapshot.plans.find((p) => p.planId === e.planId);
+        out.push({
+          kind: 'note',
+          key,
+          author: from?.origin === 'orchestrator' ? { kind: 'plan' } : { kind: 'you' },
+          text: `${CALL} Task(${agentLabel(e.spec)})`,
+          tone: 'plain',
+        });
         break;
       }
       case 'agent.output':
@@ -172,14 +199,26 @@ export function buildFeed(
         if (e.response.type !== 'answer') break;
         out.push({ kind: 'said', key, author: { kind: 'you' }, text: e.response.text });
         break;
+      // A follow-up in a conversation. Drawn where it was said rather than where
+      // it was delivered: the feed is what a person would have heard in the room,
+      // and they said it when they said it. `agent.messageDelivered` adds nothing
+      // a reader wants — the snapshot is where "not read yet" belongs.
+      case 'agent.messageQueued':
+        out.push({ kind: 'said', key, author: { kind: 'you' }, text: e.text });
+        break;
       case 'agent.state': {
         const tone = NOTABLE[e.to];
         if (tone === undefined) break;
+        const said = `${e.to.toLowerCase().replace(/_/g, ' ')}${e.reason ? ` — ${e.reason}` : ''}`;
+        // A worker's outcome hangs off the call that started it. An
+        // orchestrator's does not: nothing called it, so there is no call for a
+        // result to belong to.
+        const isWorker = agents.get(e.agentId)?.kind !== 'orchestrator';
         out.push({
           kind: 'note',
           key,
           author: author(e.agentId),
-          text: `${e.to.toLowerCase().replace(/_/g, ' ')}${e.reason ? ` — ${e.reason}` : ''}`,
+          text: isWorker && OUTCOME.has(e.to) ? `${RESULT} ${said}` : said,
           tone,
         });
         break;
@@ -332,8 +371,11 @@ export function describeTool(text: string): string {
 }
 
 export function summarise(snapshot: StatusSnapshot): string {
+  // IDLE is not running. The orchestrator rests there between turns and stays
+  // there for as long as the conversation lives, so counting it would put a
+  // permanent "1 running" on a project where nothing is happening.
   const live = snapshot.agents.filter(
-    (a) => !['PUBLISHED', 'COMPLETED', 'DISCARDED', 'FAILED'].includes(a.state),
+    (a) => !['PUBLISHED', 'COMPLETED', 'DISCARDED', 'FAILED', 'IDLE'].includes(a.state),
   ).length;
   const waiting =
     snapshot.approvals.length +
@@ -342,7 +384,11 @@ export function summarise(snapshot: StatusSnapshot): string {
       (n, a) => n + a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0),
       0,
     );
+  // Said but not yet read. Without a count, a message typed mid-turn is
+  // indistinguishable from one that was ignored.
+  const queued = snapshot.agents.reduce((n, a) => n + a.queued.length, 0);
   const parts = [`${live} running`];
+  if (queued > 0) parts.push(`${queued} queued`);
   if (waiting > 0) parts.push(`${waiting} waiting on you`);
   return parts.join(' · ');
 }

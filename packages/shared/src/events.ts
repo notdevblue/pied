@@ -124,6 +124,28 @@ export type DomainEvent =
        */
       readonly screenReason?: string;
     }
+  | {
+      /**
+       * Something the user said to an agent outside a request/response pair.
+       *
+       * Written even when it is handed over immediately, so the log reads as the
+       * conversation it was rather than as a gap between two agent turns. A
+       * message sent while a turn is still running waits for the turn to end —
+       * which is why this is durable rather than a field on an in-memory queue:
+       * a restart between the two events must not swallow what the user typed.
+       */
+      readonly type: 'agent.messageQueued';
+      readonly agentId: string;
+      readonly messageId: string;
+      readonly origin: Origin;
+      readonly text: string;
+    }
+  | {
+      /** The message reached the provider. Until then it is still owed. */
+      readonly type: 'agent.messageDelivered';
+      readonly agentId: string;
+      readonly messageId: string;
+    }
   | { readonly type: 'agent.error'; readonly agentId: string; readonly message: string }
   /** Layer-2 guard fired. Must be visible in the log — it is how a user confirms the gate works. */
   | {
