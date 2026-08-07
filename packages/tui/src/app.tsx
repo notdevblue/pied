@@ -13,9 +13,17 @@ import {
   setPiedHome,
   type ProjectEntry,
 } from '@pied/core';
-import { PARKABLE, type AgentSnapshot, type Command } from '@pied/shared';
+import {
+  PARKABLE,
+  buildFeed,
+  defaultGate,
+  gates,
+  type AgentSnapshot,
+  type Command,
+  type FeedEntry,
+  type Gate,
+} from '@pied/shared';
 import { type ClientFactory, type ProjectView, useFleet } from './fleet.js';
-import { type FeedEntry, type Gate, buildFeed, defaultGate, gates } from './feed.js';
 import { eventsForAgent, transcriptLines } from './model.js';
 import {
   type BrowseState,
@@ -504,6 +512,17 @@ export function App({
     }
   };
 
+  /**
+   * Plain text continues the conversation; a card's question is answered through
+   * the card.
+   *
+   * `answerTo` is not this branch stealing the input — it is only set by pressing
+   * enter on a question card, it renames the prompt while it is on, and esc turns
+   * it off. Without it a question has no way to be answered at all. Everything
+   * else goes to the orchestrator, which is now one session per project rather
+   * than one per sentence: the core decides whether that means a new turn or a
+   * message queued behind the current one.
+   */
   const submit = (at: string, text: string): void => {
     if (text.startsWith('/')) return runCommand(at, text);
     if (answerTo) {
@@ -591,6 +610,11 @@ export function App({
         type: 'plan.request',
         request: action.request,
         ...(action.model.length === 0 ? {} : { model: action.model }),
+        // `/new` means new. Typing at the prompt continues the conversation, so
+        // this is the only way back from one that has gone somewhere unhelpful —
+        // and it is also where a model is picked, which cannot change under a
+        // session that has already started.
+        fresh: true,
       });
     }
 
@@ -607,10 +631,18 @@ export function App({
     }
 
     if (screen.kind === 'agents') {
-      if (key.escape) return setScreen({ kind: 'project', dir: screen.dir });
-      if (key.upArrow) return setListCursor((c) => Math.max(0, c - 1));
-      if (key.downArrow) return setListCursor((c) => Math.min(agentList.length - 1, c + 1));
-      if (key.return) {
+      // Two panes, so the arrows split by axis the way the browser's do: ↑↓ move
+      // the cursor, → steps into what it is on, ← comes back out. j/k/h/l ride
+      // along because they are safe here — nothing on this screen is typed into —
+      // and because the other pane-and-cursor screen already takes them.
+      if (key.escape || key.leftArrow || input === 'h') {
+        return setScreen({ kind: 'project', dir: screen.dir });
+      }
+      if (key.upArrow || input === 'k') return setListCursor((c) => Math.max(0, c - 1));
+      if (key.downArrow || input === 'j') {
+        return setListCursor((c) => Math.min(agentList.length - 1, c + 1));
+      }
+      if (key.return || key.rightArrow || input === 'l') {
         const chosen = agentList[listCursor];
         if (chosen) {
           setScroll(0);
@@ -739,7 +771,7 @@ export function App({
         screen,
         projects,
         project,
-        listCursor: listAt,
+        listCursor,
         feed,
         selectedGate,
         draft,
@@ -795,7 +827,11 @@ function renderScreen(p: {
     return (
       <ProjectsScreen
         projects={p.projects}
-        cursor={p.listCursor}
+        // Clamped here rather than once for both lists. One `listCursor` drives
+        // two of them, and holding it to the project count meant the agent list's
+        // cursor could not move past the last project — on a machine with one
+        // project, it could not move at all.
+        cursor={Math.min(p.listCursor, Math.max(0, p.projects.length - 1))}
         choice={p.choice}
         cols={p.cols}
         rows={p.rows}
@@ -833,6 +869,7 @@ function renderScreen(p: {
       <AgentPicker
         agents={view.snapshot.agents}
         cursor={p.listCursor}
+        events={view.events}
         cols={p.cols}
         rows={p.rows}
         tick={p.tick}

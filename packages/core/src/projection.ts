@@ -32,6 +32,14 @@ export interface AgentRecord {
   changedFiles: string[];
   pending: PendingRequest[];
   /**
+   * Messages the user sent that the provider has not been given yet.
+   *
+   * Folded from the log rather than held in the engine, so a restart between
+   * "the user typed it" and "the session was told" still owes the message. An
+   * in-memory queue would lose exactly the sentence somebody waited on.
+   */
+  queued: QueuedMessage[];
+  /**
    * What the core's own run of `validateCommand` found, if it ran.
    *
    * Absent means unproven, which is not the same as failed — a task with no
@@ -48,6 +56,11 @@ export interface PendingRequest {
   kind: 'ask' | 'approve';
   text: string;
   options?: readonly string[];
+}
+
+export interface QueuedMessage {
+  messageId: string;
+  text: string;
 }
 
 export interface PlanRecord {
@@ -125,6 +138,7 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
         workspaceReleased: false,
         changedFiles: [],
         pending: [],
+        queued: [],
       });
       break;
 
@@ -140,6 +154,12 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       if (TERMINAL_STATES.includes(e.to) || e.to === 'ORPHANED' || e.to === 'PARKED') {
         a.pending = [];
       }
+      // `queued` is deliberately not cleared with it. A dead requestId is worse
+      // than useless — a surface offering it hands back a prompt that resolves
+      // nothing — but an undelivered message is not something the user answers,
+      // it is something they are owed. Dropping it here would make a discard
+      // silently eat what somebody typed, and re-attaching an orphan can still
+      // deliver it.
       break;
     }
 
@@ -177,6 +197,18 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
     case 'agent.responded': {
       const a = world.agents.get(e.agentId);
       if (a) a.pending = a.pending.filter((p) => p.requestId !== e.requestId);
+      break;
+    }
+
+    case 'agent.messageQueued': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.queued.push({ messageId: e.messageId, text: e.text });
+      break;
+    }
+
+    case 'agent.messageDelivered': {
+      const a = world.agents.get(e.agentId);
+      if (a) a.queued = a.queued.filter((m) => m.messageId !== e.messageId);
       break;
     }
 
@@ -298,6 +330,7 @@ export function toAgentSnapshot(a: AgentRecord): AgentSnapshot {
       text: p.text,
       ...(p.options === undefined ? {} : { options: p.options }),
     })),
+    queued: a.queued.map((m) => ({ messageId: m.messageId, text: m.text })),
   };
 }
 

@@ -357,7 +357,8 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
       await t.press(ENTER);
       await t.type('/agents');
       await t.press(ENTER);
-      await t.see('↑↓ choose · ⏎ open transcript · esc back');
+      // Two panes now, so the footer offers the same axes the browser does.
+      await t.see('↑↓ choose · →/⏎ open transcript');
       await t.press(ESC);
       await t.see('⏎ send');
     } finally {

@@ -1,10 +1,25 @@
 import { Box, Text } from 'ink';
-import type { AgentSnapshot, AgentState, RenderedLine } from '@pied/shared';
-import { PARKABLE, agentLabel } from '@pied/shared';
+import type {
+  AgentSnapshot,
+  AgentState,
+  Author,
+  DomainEvent,
+  FeedEntry,
+  RenderedLine,
+  StoredEvent,
+} from '@pied/shared';
+import {
+  PARKABLE,
+  agentLabel,
+  agentSummary,
+  authorLabel,
+  history,
+  isGate,
+  summarise,
+} from '@pied/shared';
 import type { ProjectView } from './fleet.js';
 import { type Columns, type Entry, looksLikeProject } from './browse.js';
-import { type Author, type FeedEntry, authorLabel, isGate, summarise } from './feed.js';
-import { CARET, fit, visibleSlice, wrap } from './model.js';
+import { CARET, eventsForAgent, fit, transcriptLines, visibleSlice, wrap } from './model.js';
 import { usePalette } from './palette.js';
 import { SPINNER, STATE_LOOK, categoryStyle, toneStyle, type Palette } from './theme.js';
 import type { Draft } from './input.js';
@@ -235,9 +250,7 @@ export function ProjectScreen({
   const gateRows = pinned.length > 0 ? pinned.length + 1 : 0;
   const feedHeight = Math.max(MIN_FEED, forFeedAndGate - gateRows);
 
-  const lines = feed
-    .filter((entry) => !isGate(entry))
-    .flatMap((entry) => renderEntry(p, entry, false, width));
+  const lines = history(feed).flatMap((entry) => renderEntry(p, entry, false, width));
   const behind = Math.min(scroll, Math.max(0, lines.length - feedHeight));
   const shown = behind > 0 ? feedHeight - 1 : feedHeight;
 
@@ -334,11 +347,12 @@ function Empty() {
   const p = usePalette();
   return (
     <Box flexDirection="column">
+      {/* Three lines, split by hand and kept short. This block sits inside a
+          feed that can be MIN_FEED rows tall on a small terminal, and it is not
+          wrapped — a fourth line or a long one is a frame that overflows. */}
       <Text>Nothing has happened in this project yet.</Text>
-      <Text color={p.muted}>
-        Describe what needs doing below. The orchestrator reads the project
-      </Text>
-      <Text color={p.muted}>read-only and comes back with a plan you approve.</Text>
+      <Text color={p.muted}>Say what needs doing below. The orchestrator reads</Text>
+      <Text color={p.muted}>this project read-only, and keeps talking to you.</Text>
     </Box>
   );
 }
@@ -364,7 +378,7 @@ function Prompt({
         <Text inverse> </Text>
         <Text color={p.muted}>
           {fit(
-            answerTo ? ' your answer' : ' what needs doing? I will split it into a plan you approve',
+            answerTo ? ' your answer' : ' what needs doing? every message continues the same conversation',
             Math.max(1, width - prefix.length - 3),
           )}
         </Text>
@@ -589,49 +603,203 @@ export function AgentScreen({
   );
 }
 
-/** The `/agents` picker: the list the rail used to be, on demand. */
+/**
+ * The `/agents` picker, laid out like the directory browser.
+ *
+ * Two panes for the same reason that one has three: a list of names answers
+ * "which agents exist" and nothing about what any of them is doing, so you had to
+ * open each one to find out — and with four running, that is four round trips to
+ * answer one question. The pane on the right is what the highlighted row is
+ * actually doing, in the same place the browser puts the contents of the folder
+ * under the cursor.
+ *
+ * The detail pane is built as a flat array and then clipped to the exact height,
+ * because ink answers an overflowing box by dropping its top row rather than
+ * complaining — which is how the last three layout bugs on this surface hid.
+ */
 export function AgentPicker({
   agents,
   cursor,
+  events,
   cols,
   rows,
   tick,
 }: {
   agents: readonly AgentSnapshot[];
   cursor: number;
+  events: readonly StoredEvent<DomainEvent>[];
   cols: number;
   rows: number;
   tick: number;
 }) {
   const p = usePalette();
+  // title, the rule under it, the rule above the footer, the footer.
+  const height = Math.max(3, rows - 4);
+  const at = Math.min(Math.max(0, cursor), Math.max(0, agents.length - 1));
+  const selected = agents[at];
+
+  // Same thresholds as the browser: the pane you are steering is the one that
+  // survives a narrow terminal.
+  const showDetail = cols >= 72;
+  const width = cols - 2 - (showDetail ? 3 : 0);
+  const listWidth = showDetail ? Math.max(24, Math.floor(width * 0.4)) : width;
+  const detailWidth = showDetail ? width - listWidth : 0;
+
+  const start = Math.max(0, Math.min(agents.length - height, at - Math.floor(height / 2)));
+  const shown = agents.slice(Math.max(0, start), Math.max(0, start) + height);
+
   return (
     <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
-      <Text bold>agents</Text>
+      <Box>
+        <Text bold>agents</Text>
+        <Text color={p.muted}>{agents.length === 0 ? '' : `  ${at + 1}/${agents.length}`}</Text>
+        <Box flexGrow={1} />
+        <Text color={p.muted}>esc back</Text>
+      </Box>
       <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
-      {agents.length === 0 && <Text>No agents in this project yet.</Text>}
-      {agents.map((a, i) => {
-        const look = STATE_LOOK[a.state];
-        const glyph = a.state === 'RUNNING' ? (SPINNER[tick % SPINNER.length] ?? '✱') : look.glyph;
-        const on = i === cursor;
-        return (
-          <Box key={a.agentId}>
-            <Text {...toneStyle(p, look.tone)} inverse={on}>
-              {` ${on ? '▸' : ' '}${glyph} ${fit(a.state, 18).padEnd(18)} `}
-            </Text>
-            <Text inverse={on}>
-              {fit(
-                `${a.kind === 'orchestrator' ? 'plan ' : ''}${agentLabel(a.spec)}`,
-                cols - 26,
-              )}
-            </Text>
+
+      <Box height={height}>
+        <Box flexDirection="column" width={listWidth}>
+          {agents.length === 0 && <Text>No agents in this project yet.</Text>}
+          {shown.map((a, i) => {
+            const look = STATE_LOOK[a.state];
+            const glyph =
+              a.state === 'RUNNING' ? (SPINNER[tick % SPINNER.length] ?? '✱') : look.glyph;
+            const on = start + i === at;
+            // The state comes back into the row when there is no pane to carry
+            // it. A glyph is enough next to the full story and not enough on its
+            // own — a narrow terminal was reading `?` and `!` with nothing to
+            // say which was which.
+            const label = `${a.kind === 'orchestrator' ? 'plan · ' : ''}${agentLabel(a.spec)}`;
+            const row = showDetail ? label : `${fit(a.state, 18).padEnd(18)} ${label}`;
+            return (
+              <Box key={a.agentId}>
+                <Text {...toneStyle(p, look.tone)} inverse={on}>
+                  {`${on ? '▸' : ' '}${glyph} `}
+                </Text>
+                <Text inverse={on} bold={on}>
+                  {fit(row, listWidth - 4).padEnd(listWidth - 4)}
+                </Text>
+              </Box>
+            );
+          })}
+        </Box>
+        {showDetail && <Gap height={height} />}
+        {showDetail && (
+          <Box flexDirection="column" width={detailWidth}>
+            {(selected
+              ? detailLines(p, selected, events, detailWidth)
+              : [{ text: 'nothing selected', style: { color: p.muted } }]
+            )
+              .slice(0, height)
+              .map((l, i) => (
+                <Text key={i} {...l.style} wrap="truncate">
+                  {l.text}
+                </Text>
+              ))}
           </Box>
-        );
-      })}
-      <Box flexGrow={1} />
+        )}
+      </Box>
+
       <Text color={p.muted}>{'─'.repeat(Math.max(0, cols - 2))}</Text>
-      <Text>↑↓ choose · ⏎ open transcript · esc back</Text>
+      <Text>
+        {fit(
+          `↑↓ choose · →/⏎ open transcript${selected ? ` for ${agentLabel(selected.spec)}` : ''} · esc back`,
+          cols - 2,
+        )}
+      </Text>
     </Box>
   );
+}
+
+/**
+ * What the highlighted agent is doing, as lines.
+ *
+ * Ordered by what you would ask next: what is it doing, where, has it been
+ * proven, what did a reader think, and then the tail of the transcript. The
+ * transcript is last because it is the only part that is worth scrolling, and
+ * scrolling belongs on the drill-in.
+ */
+function detailLines(
+  p: Palette,
+  agent: AgentSnapshot,
+  events: readonly StoredEvent<DomainEvent>[],
+  width: number,
+): StyledLine[] {
+  const out: StyledLine[] = [];
+  const push = (text: string, style: StyledLine['style'] = {}): void => {
+    for (const l of wrap(text, width)) out.push({ text: l, style });
+  };
+  // A single space, not an empty string: ink gives a zero-height box to the
+  // latter, so every blank line budgeted here vanished from the screen.
+  const blank = (): void => {
+    out.push({ text: ' ', style: {} });
+  };
+
+  push(agentLabel(agent.spec), { bold: true });
+  push(
+    [agent.state, agent.spec.provider, agent.spec.model].filter(Boolean).join(' · '),
+    { color: p.muted },
+  );
+  blank();
+  push(agentSummary(events, agent), toneStyle(p, STATE_LOOK[agent.state].tone));
+
+  if (agent.queued.length > 0) {
+    blank();
+    push(
+      agent.queued.length === 1
+        ? '1 message waiting to be handed over'
+        : `${agent.queued.length} messages waiting to be handed over`,
+      { color: p.attention },
+    );
+    for (const m of agent.queued) push(`  ${m.text}`, { color: p.muted });
+  }
+
+  if (agent.changedFiles.length > 0) {
+    blank();
+    push(`${agent.changedFiles.length} file(s) changed`, { color: p.muted });
+    for (const f of agent.changedFiles.slice(0, 6)) push(`  ${f}`);
+    if (agent.changedFiles.length > 6) {
+      push(`  …and ${agent.changedFiles.length - 6} more`, { color: p.muted });
+    }
+  }
+
+  // The publish card's own wording, deliberately. This is the same question
+  // asked earlier — has anything actually proven this — and answering it in two
+  // vocabularies makes them look like two different facts.
+  if (agent.kind === 'worker') {
+    blank();
+    push(
+      agent.validation === undefined
+        ? agent.spec.validateCommand === undefined
+          ? 'unverified — this task named no check to run'
+          : `not checked yet — ${agent.spec.validateCommand}`
+        : agent.validation.ok
+          ? `verified — ${agent.validation.command} passed`
+          : `DID NOT PASS — ${agent.validation.command}`,
+      {
+        color:
+          agent.validation === undefined ? p.muted : agent.validation.ok ? p.ok : p.danger,
+      },
+    );
+  }
+
+  if (agent.review !== undefined) {
+    blank();
+    push(`reviewer: ${agent.review.summary}`, { color: p.muted });
+    for (const f of agent.review.findings.slice(0, 4)) {
+      push(`  • ${f.file ? `${f.file}: ` : ''}${f.detail}`);
+    }
+  }
+
+  const tail = transcriptLines(eventsForAgent(events, agent.agentId), width).slice(-8);
+  if (tail.length > 0) {
+    blank();
+    push('recently', { color: p.muted });
+    for (const l of tail) out.push({ text: l.text, style: categoryStyle(p, l.category) });
+  }
+
+  return out;
 }
 
 export { AUTHOR_WIDTH };
@@ -897,7 +1065,7 @@ export function ComposeScreen({
 
       <Text color={p.muted}>
         {fit(
-          'The orchestrator reads this project read-only and comes back with a plan you approve.',
+          'Starts a new conversation with the orchestrator, replacing the current one. To continue that one, just type at the prompt.',
           width,
         )}
       </Text>

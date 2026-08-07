@@ -330,7 +330,12 @@ class ClaudeSession implements AgentSession {
       for await (const msg of this.#query as AsyncIterable<SDKMessage>) {
         this.#onMessage(msg);
       }
-      this.events.push({ kind: 'done' });
+      // No `done` here. Every turn already emits one from its `result` message,
+      // and in streaming input mode this loop only ends when the session does —
+      // so a `done` here would either be a duplicate the core counts as a second
+      // completed turn, or a claim that a turn finished when the SDK actually
+      // went away mid-turn. Ending the stream is the honest report; the core
+      // reads that as the session dying and says so.
     } catch (err) {
       this.events.push({
         kind: 'error',

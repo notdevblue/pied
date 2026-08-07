@@ -1,36 +1,74 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DoctorReport } from '@pied/plugin-api';
-import { AgentTab, DiffView, PlanBox, SystemPanel, TabBar, type PluginRow } from './components.js';
-import { eventsForAgent, useDaemon } from './daemon.js';
+import { buildFeed, gates, history, summaryOf } from '@pied/shared';
+import {
+  AgentsPanel,
+  Composer,
+  Counts,
+  DiffView,
+  Feed,
+  GateCard,
+  Hints,
+  Horizon,
+  Section,
+  SystemPanel,
+  type Decisions,
+  type PluginRow,
+} from './components.js';
+import { useDaemon } from './daemon.js';
+
+/**
+ * One project, as a conversation.
+ *
+ * This page and the terminal render the same model — `buildFeed` in
+ * `@pied/shared` — because the alternative is what this replaced: the browser had
+ * a rail of tabs and a log per agent, which answered "what is the state of
+ * everything" and nothing about what to do next. Four agents at once stay legible
+ * only if most of what they do goes unsaid, and the drill-in is where the rest is.
+ *
+ * The gates sit under their own rule and do not scroll. Inline, the one thing
+ * that needed a decision looked exactly like everything the agents happened to
+ * say, and left the screen as they said more.
+ */
+/**
+ * How much conversation the page keeps on screen.
+ *
+ * Enough that scrolling back covers a working session, small enough that the DOM
+ * does not grow without limit. `pied events` is the whole record; this is a view.
+ */
+const MAX_LINES = 220;
 
 export default function App() {
   const { connected, error, snapshot, events, execute } = useDaemon();
-  const [selected, setSelected] = useState<string | undefined>(undefined);
   const [diff, setDiff] = useState<string | undefined>(undefined);
   const [actionError, setActionError] = useState<string | undefined>(undefined);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [systemOpen, setSystemOpen] = useState(false);
+  const [inspecting, setInspecting] = useState<string | undefined>(undefined);
   const [plugins, setPlugins] = useState<PluginRow[] | undefined>(undefined);
   const [doctor, setDoctor] = useState<DoctorReport | undefined>(undefined);
 
-  // Follow the agent that needs a person: an unanswered question first, then a
-  // change waiting to be approved. Otherwise leave the user where they were.
-  useEffect(() => {
-    if (selected && snapshot.agents.some((a) => a.agentId === selected)) return;
-    const needsUser =
-      snapshot.agents.find((a) => a.pending.length > 0) ??
-      snapshot.agents.find((a) => a.state === 'AWAITING_APPROVAL') ??
-      snapshot.agents[0];
-    setSelected(needsUser?.agentId);
-  }, [snapshot.agents, selected]);
+  const feed = useMemo(() => buildFeed(snapshot, events), [snapshot, events]);
+  const all = useMemo(() => history(feed), [feed]);
+  // The tail, not the lot. A project's log only grows — this one was already at
+  // 650 lines of conversation after a fortnight — and every one of them in the
+  // DOM is a page that gets slower every day it is used. Said out loud rather
+  // than truncated quietly: a feed that silently drops its own beginning reads
+  // as one that never had it.
+  const conversation = useMemo(() => all.slice(-MAX_LINES), [all]);
+  const earlier = all.length - conversation.length;
+  const open = useMemo(() => gates(feed), [feed]);
+  const summary = useMemo(() => summaryOf(snapshot), [snapshot]);
 
-  const agent = useMemo(
-    () => snapshot.agents.find((a) => a.agentId === selected),
-    [snapshot.agents, selected],
-  );
-  const agentEvents = useMemo(
-    () => (agent ? eventsForAgent(events, agent.agentId) : []),
-    [events, agent],
-  );
+  // Follow the tail, the way a chat does. Only when already near it, so reading
+  // back through a long run is not yanked away by an agent saying something.
+  const tail = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = tail.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    if (near) el.scrollTop = el.scrollHeight;
+  }, [conversation.length]);
 
   const run = (fn: () => Promise<unknown>) => {
     setActionError(undefined);
@@ -39,7 +77,25 @@ export default function App() {
     );
   };
 
-  const proposals = snapshot.plans.filter((p) => p.status === 'proposed');
+  const openDiff = (agentId: string): void =>
+    run(async () => {
+      const r = await execute({ type: 'query.diff', agentId });
+      setDiff(r.diff);
+    });
+
+  const decide: Decisions = {
+    answer: (agentId, requestId, text) =>
+      run(() => execute({ type: 'agent.answer', agentId, requestId, text })),
+    respondTool: (agentId, requestId, decision) =>
+      run(() => execute({ type: 'agent.respondTool', agentId, requestId, decision })),
+    approvePlan: (planId) => run(() => execute({ type: 'plan.approve', planId })),
+    rejectPlan: (planId) => run(() => execute({ type: 'plan.reject', planId })),
+    approvePublish: (agentId) => run(() => execute({ type: 'publish.approve', agentId })),
+    discard: (agentId) => run(() => execute({ type: 'agent.discard', agentId })),
+    resolveApproval: (approvalId, decision) =>
+      run(() => execute({ type: 'approval.resolve', approvalId, decision })),
+    showDiff: openDiff,
+  };
 
   const loadSystem = (): void => {
     setPlugins(undefined);
@@ -55,25 +111,24 @@ export default function App() {
   };
 
   const failingPlugins = (plugins ?? []).filter((p) => p.status === 'failed').length;
+  const busy = snapshot.agents.some((a) => a.kind === 'orchestrator' && a.state === 'RUNNING');
 
   return (
     <div className="app">
       <header className="top">
-        <strong>pied</strong>
-        <span className={`status ${connected ? 'up' : 'down'}`}>
-          {connected ? 'connected' : 'disconnected'}
-        </span>
-        {snapshot.capacity && (
-          <span className="muted">
-            workspaces:{' '}
-            {snapshot.capacity.total === null
-              ? 'unbounded'
-              : `${snapshot.capacity.available ?? '?'} of ${snapshot.capacity.total} free`}
-          </span>
-        )}
+        <h1 className="wordmark">pied</h1>
+        <Counts summary={summary} connected={connected} />
         <span className="spacer" />
         <button
-          className="ghost"
+          className="link"
+          aria-pressed={agentsOpen}
+          onClick={() => setAgentsOpen(true)}
+        >
+          agents{snapshot.agents.length > 0 ? ` (${snapshot.agents.length})` : ''}
+        </button>
+        <button
+          className="link"
+          aria-pressed={systemOpen}
           onClick={() => {
             setSystemOpen(true);
             loadSystem();
@@ -83,139 +138,70 @@ export default function App() {
         </button>
       </header>
 
-      {error && <div className="banner error">{error}</div>}
-      {actionError && <div className="banner error">{actionError}</div>}
+      {/* The one question this page exists to answer, before a word is read. */}
+      <Horizon waiting={summary.waiting} connected={connected} />
 
-      <PlanBox
-        busy={snapshot.agents.some((a) => a.kind === 'orchestrator' && a.state === 'RUNNING')}
-        onRequest={(request) => run(() => execute({ type: 'plan.request', request }))}
-      />
+      {error && <div className="banner">{error}</div>}
+      {actionError && <div className="banner">{actionError}</div>}
 
-
-      {snapshot.approvals.length > 0 && (
-        <div className="banner outbound">
-          {snapshot.approvals.map((a) => (
-            <div key={a.approvalId} className="proposal">
-              <div>
-                <strong>{a.title}</strong>
-                <span className="muted"> · {a.pluginId}</span>
-                <p className="muted">{a.detail}</p>
-                {a.outboundTo && (
-                  <p className="muted">
-                    This sends to <code>{a.outboundTo}</code>. Nothing has been sent yet.
-                  </p>
-                )}
-              </div>
-              <div className="row">
-                <button
-                  className="primary"
-                  onClick={() =>
-                    run(() =>
-                      execute({
-                        type: 'approval.resolve',
-                        approvalId: a.approvalId,
-                        decision: 'approve',
-                      }),
-                    )
-                  }
-                >
-                  allow
-                </button>
-                <button
-                  className="ghost"
-                  onClick={() =>
-                    run(() =>
-                      execute({
-                        type: 'approval.resolve',
-                        approvalId: a.approvalId,
-                        decision: 'deny',
-                      }),
-                    )
-                  }
-                >
-                  deny
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {proposals.length > 0 && (
-        <div className="banner">
-          {proposals.map((p) => (
-            <div key={p.planId} className="proposal">
-              <div>
-                <strong>{p.tasks.length} task(s) proposed</strong>
-                <span className="muted"> from {p.origin}</span>
-                <ul className="files">
-                  {p.tasks.map((t) => (
-                    <li key={t.taskId}>
-                      {t.title} <span className="muted">[{t.provider}]</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <div className="row">
-                <button
-                  className="primary"
-                  onClick={() => run(() => execute({ type: 'plan.approve', planId: p.planId }))}
-                >
-                  approve &amp; dispatch
-                </button>
-                <button
-                  className="ghost"
-                  onClick={() => run(() => execute({ type: 'plan.reject', planId: p.planId }))}
-                >
-                  reject
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <TabBar
-        agents={snapshot.agents}
-        active={selected}
-        onSelect={setSelected}
-        pendingCount={(a) => a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0)}
-      />
-
-      {agent ? (
-        <AgentTab
-          agent={agent}
-          events={agentEvents}
-          onAnswer={(requestId, text) =>
-            run(() => execute({ type: 'agent.answer', agentId: agent.agentId, requestId, text }))
-          }
-          onRespondTool={(requestId, decision) =>
-            run(() =>
-              execute({ type: 'agent.respondTool', agentId: agent.agentId, requestId, decision }),
-            )
-          }
-          onApprove={() =>
-            run(() => execute({ type: 'publish.approve', agentId: agent.agentId }))
-          }
-          onDiff={() =>
-            run(async () => {
-              const r = await execute({ type: 'query.diff', agentId: agent.agentId });
-              setDiff(r.diff);
-            })
-          }
-          onDiscard={() => run(() => execute({ type: 'agent.discard', agentId: agent.agentId }))}
-          onPark={() => run(() => execute({ type: 'agent.park', agentId: agent.agentId }))}
-          onResume={() => run(() => execute({ type: 'agent.resume', agentId: agent.agentId }))}
-        />
-      ) : (
-        <section className="empty">
-          <p>No agents yet. Ask for something above, or dispatch one directly:</p>
-          <pre>pied dispatch --task "fix the login redirect"</pre>
-          <p className="muted">
-            The CLI and this page drive the same daemon — start work in either and it shows up in
-            both.
+      <div className="feed" ref={tail}>
+        {earlier > 0 && (
+          <p className="elided">
+            {earlier} earlier line{earlier === 1 ? '' : 's'} — the whole record is{' '}
+            <code>pied events</code>
           </p>
-        </section>
+        )}
+        <Feed entries={conversation} />
+      </div>
+
+      {open.length > 0 && (
+        <>
+          <Section label={`needs you${open.length > 1 ? ` · ${open.length}` : ''}`} />
+          <div className="gates">
+            {open.map((g) => (
+              <GateCard key={g.key} gate={g} decide={decide} />
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="rule" aria-hidden>
+        {'─'.repeat(400)}
+      </div>
+
+      <Composer
+        busy={busy}
+        onSend={(request) => run(() => execute({ type: 'plan.request', request }))}
+      />
+
+      {/* The keys, along the bottom, the way the terminal prints them — and kept
+          to one line that fits, since a hint truncated to `thi…` is worse than a
+          shorter one. Nothing is offered here that is not on screen when it works. */}
+      <Hints>
+        <b>⏎</b> send ·{' '}
+        {open.length > 0 ? (
+          <>
+            click a <b>[bracketed]</b> word to decide
+          </>
+        ) : (
+          <>
+            <b>agents</b> for tool calls and transcripts
+          </>
+        )}
+      </Hints>
+
+      {agentsOpen && (
+        <AgentsPanel
+          agents={snapshot.agents}
+          events={events}
+          selected={inspecting}
+          onSelect={setInspecting}
+          onClose={() => setAgentsOpen(false)}
+          onPark={(agentId) => run(() => execute({ type: 'agent.park', agentId }))}
+          onResume={(agentId) => run(() => execute({ type: 'agent.resume', agentId }))}
+          onDiscard={(agentId) => run(() => execute({ type: 'agent.discard', agentId }))}
+          onDiff={openDiff}
+        />
       )}
 
       {diff !== undefined && <DiffView diff={diff} onClose={() => setDiff(undefined)} />}

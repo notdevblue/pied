@@ -163,6 +163,7 @@ async function main(argv: string[]): Promise<number> {
       title: { type: 'string' },
       provider: { type: 'string' },
       model: { type: 'string' },
+      fresh: { type: 'boolean', default: false },
       validate: { type: 'string' },
       file: { type: 'string' },
       since: { type: 'string' },
@@ -563,11 +564,17 @@ async function main(argv: string[]): Promise<number> {
           type: 'plan.request',
           request,
           ...(values['model'] === undefined ? {} : { model: String(values['model']) }),
+          ...(values['fresh'] === true ? { fresh: true } : {}),
         });
         if (asJson) emitJson(result);
         else {
-          emitLine(`orchestrator ${result.agentId} is planning`);
+          // Which of the two happened is worth a word: a second `pied plan` in
+          // the same project continues the first one rather than starting over,
+          // and a script that assumed otherwise would be reading the wrong
+          // agent's output.
+          emitLine(`orchestrator ${result.agentId} is working on it`);
           emitLine('watch it with: pied status   (it may ask you something first)');
+          emitLine('another `pied plan` continues this conversation; --fresh starts a new one');
         }
         return 0;
       }

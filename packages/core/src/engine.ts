@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type {
   AgentAdapter,
   AgentSession,
+  AgentSpec,
   ApprovalRequest,
   DoctorReport,
+  HostTool,
   Logger,
   UserResponse,
   Workspace,
@@ -43,7 +45,8 @@ import {
   toTaskSpecs,
   type ProposedPlan,
 } from './orchestrator/plan-schema.js';
-import { orchestratorPrompt } from './orchestrator/prompt.js';
+import { proposePlanTool } from './orchestrator/plan-tool.js';
+import { conversationalPrompt, orchestratorPrompt } from './orchestrator/prompt.js';
 import { runShell, tail } from './shell.js';
 
 /**
@@ -237,7 +240,18 @@ export class Engine {
     // PARKED is deliberately absent: a restart must not undo a decision to
     // stop. A parked agent comes back when someone resumes it, not when the
     // daemon happens to start again.
-    const revivable: AgentState[] = ['RUNNING', 'BLOCKED_ON_USER', 'REVALIDATING', 'PROVISIONING'];
+    //
+    // IDLE is here because it is where a conversation waits. Leaving it out
+    // would orphan the orchestrator on every restart, so the next thing the user
+    // typed would open a new session with none of the conversation in it — the
+    // exact behaviour this state exists to end.
+    const revivable: AgentState[] = [
+      'RUNNING',
+      'BLOCKED_ON_USER',
+      'IDLE',
+      'REVALIDATING',
+      'PROVISIONING',
+    ];
     for (const agent of this.#world.agents.values()) {
       if (!revivable.includes(agent.state)) continue;
       await this.#reattach(
@@ -286,7 +300,9 @@ export class Engine {
         ...(agent.spec.model === undefined ? {} : { model: agent.spec.model }),
         guard:
           agent.kind === 'orchestrator' ? buildReadOnlyGuardPolicy(cwd!) : buildGuardPolicy(cwd!),
-        ...(agent.kind === 'orchestrator' ? { outputSchema: PLAN_SCHEMA } : {}),
+        // A resumed conversation that lost its plan tool could talk and never
+        // propose, so the extras are rebuilt here rather than only on first start.
+        ...(agent.kind === 'orchestrator' ? this.#orchestratorExtras(adapter!, agent.spec) : {}),
         resume: { providerSessionId: agent.providerSessionId! },
         ...(agent.spec.validateCommand === undefined
           ? {}
@@ -299,6 +315,10 @@ export class Engine {
       this.#cancelPending(agent.agentId, cancelReason);
       void this.#pump(agent.agentId, session);
       this.#logger.info('re-attached agent', { agentId: agent.agentId });
+      // What the user said before the restart is still owed. Without this the
+      // message stayed in the projection for good: visible, never handed over,
+      // and the comment on `queued` claimed a re-attach would deliver it.
+      await this.#deliverQueued(agent.agentId);
       return true;
     } catch (err) {
       this.#transition(
@@ -444,21 +464,29 @@ export class Engine {
   // ----------------------------------------------------------- orchestrator
 
   /**
-   * Hand a request to the orchestrator.
+   * Say something to the orchestrator.
    *
    * It is an ordinary agent session with three differences: no workspace (it
    * reads the real checkout, so a copy would be the wrong thing to look at), a
-   * read-only guard, and an output schema. Everything else — the question round
-   * trip, the tab, the event log — is the same machinery the workers use, which
-   * is why this adds no new surface for the user to learn.
+   * read-only guard, and a way to hand a plan back. Everything else — the
+   * question round trip, the tab, the event log — is the same machinery the
+   * workers use, which is why this adds no new surface for the user to learn.
    *
-   * It produces a proposal and stops. Turning that into agents is
+   * One conversation per project, continued rather than restarted. Every message
+   * used to open its own session, so the orchestrator could not be corrected,
+   * only re-asked with more words; and a second message sent while the first was
+   * still being answered produced two sessions racing to propose two plans about
+   * the same request. The session is reused when the provider can hold a
+   * conversation, and `fresh` is how a person starts over on purpose.
+   *
+   * It proposes and stops either way. Turning a proposal into agents is
    * `plan.approve`, which only a person can call.
    */
   async requestPlan(
     request: string,
     origin: Origin,
     model?: string,
+    fresh?: boolean,
   ): Promise<{ agentId: string }> {
     const providerId =
       this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? 'claude';
@@ -470,13 +498,25 @@ export class Engine {
         'Run `pied plugin list` to see what is loaded.',
       );
     }
-    if (!adapter.capabilities.structuredOutput) {
+    // Either route can host it, and the error has to say which one is missing —
+    // "cannot host the orchestrator" sent people to the wrong config key.
+    if (!this.#canConverse(adapter) && !adapter.capabilities.structuredOutput) {
       throw new EngineError(
-        'provider.noStructuredOutput',
-        `provider "${providerId}" cannot return structured output, so it cannot host the orchestrator`,
+        'provider.noOrchestrator',
+        `provider "${providerId}" can neither host a tool with follow-up input (customTools + steer) ` +
+          `nor return structured output, so it cannot host the orchestrator`,
         'Set "defaultProvider" in pied.config.json to one that can, or dispatch tasks directly with `pied dispatch`.',
       );
     }
+
+    const live = this.#liveOrchestrator();
+    if (live && fresh !== true) {
+      await this.sendMessage(live.agentId, request, origin);
+      return { agentId: live.agentId };
+    }
+    // A second conversation would leave two sessions answering the same person,
+    // and the older one holding context the user has moved on from.
+    if (live) await this.#endConversation(live.agentId, 'the user started a new conversation');
 
     const agentId = this.#newId();
     const spec: TaskSpec = {
@@ -497,6 +537,185 @@ export class Engine {
     this.#logger.info('orchestrator asked', { agentId, origin });
     void this.#startAgent(agentId);
     return { agentId };
+  }
+
+  /**
+   * Whether this provider can hold a conversation rather than answer once.
+   *
+   * Both halves are needed and neither implies the other. `customTools` is what
+   * lets a plan come back as an act instead of as the shape of the final
+   * message; `steer` is what lets a second message reach a session that already
+   * exists. A provider with only one of them gets the schema path, which is not
+   * a lesser version of this — it is the thing that worked before and still does.
+   *
+   * Read from capabilities, never from a provider id: the whole point of that
+   * rule is that the next adapter to grow a tool API gets this for free.
+   */
+  #canConverse(adapter: AgentAdapter): boolean {
+    return adapter.capabilities.customTools && adapter.capabilities.steer;
+  }
+
+  /**
+   * The conversation this project is already having, if any.
+   *
+   * A live session is the requirement, not just a live-looking state: an
+   * orchestrator that a failed re-attach left ORPHANED has a row in the
+   * projection and nothing to talk to, and routing a message into it would
+   * report success and go nowhere. The most recent one wins — `Map` keeps
+   * insertion order, and older conversations that ended are not candidates.
+   */
+  #liveOrchestrator(): AgentRecord | undefined {
+    const open: AgentState[] = ['RUNNING', 'BLOCKED_ON_USER', 'IDLE'];
+    let found: AgentRecord | undefined;
+    for (const agent of this.#world.agents.values()) {
+      if (agent.kind !== 'orchestrator') continue;
+      if (!open.includes(agent.state)) continue;
+      if (!this.#sessions.has(agent.agentId)) continue;
+      found = agent;
+    }
+    return found;
+  }
+
+  /**
+   * Add a message to an existing session.
+   *
+   * Durable first, delivered second, and in that order on purpose: a crash
+   * between the two leaves the log owing the message, which a restart can act
+   * on. The other order loses whatever the user typed and leaves nothing that
+   * says so.
+   *
+   * A message that arrives mid-turn waits. The provider would accept it now —
+   * that is what `steer` means — but dropping a sentence into the middle of a
+   * turn is not what the user is doing when they type while an answer is being
+   * written; they are saying the next thing. Turn boundaries are where the next
+   * thing belongs.
+   */
+  async sendMessage(agentId: string, text: string, origin: Origin): Promise<void> {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent) throw new EngineError('agent.unknown', `no agent ${agentId}`);
+    // Checked before anything is written: a message queued for a session that
+    // cannot exist again is owed forever.
+    this.#requireSession(agentId);
+
+    this.#emit({
+      type: 'agent.messageQueued',
+      agentId,
+      messageId: this.#newId(),
+      origin,
+      text,
+    });
+    if (agent.state === 'IDLE') await this.#deliverQueued(agentId);
+  }
+
+  /**
+   * Hand over everything the agent is owed, oldest first.
+   *
+   * Called at a turn boundary and on arrival when there is no turn to wait for,
+   * so it has to be safe when the queue is empty. Each delivery is recorded
+   * separately: "the user said three things and the agent was given two of them"
+   * is a state the log has to be able to describe, because it is a state a
+   * failed `send` produces.
+   */
+  async #deliverQueued(agentId: string): Promise<void> {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent || agent.queued.length === 0) return;
+    const session = this.#sessions.get(agentId);
+    if (!session) return;
+
+    for (const message of [...agent.queued]) {
+      try {
+        await session.send(message.text);
+      } catch (err) {
+        // Left queued deliberately. The session is gone or refusing input, and
+        // #pump will orphan the agent — at which point a re-attach can still
+        // deliver this, and the user can still see it was never read.
+        this.#logger.warn('could not hand a message to the session', {
+          agentId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      this.#emit({ type: 'agent.messageDelivered', agentId, messageId: message.messageId });
+    }
+    this.#safeTransition(agentId, 'RUNNING', 'the user said something else');
+  }
+
+  /**
+   * End a conversation without ending the agent's history.
+   *
+   * COMPLETED rather than DISCARDED: nothing was thrown away and no workspace
+   * was held — the session simply has no more turns coming. Its transcript stays
+   * in the log, which is where a user goes to read what was decided.
+   */
+  async #endConversation(agentId: string, reason: string): Promise<void> {
+    await this.#closeSession(agentId);
+    this.#safeTransition(agentId, 'COMPLETED', reason);
+  }
+
+  /**
+   * Everything an orchestrator session needs that a worker's does not.
+   *
+   * One function for both routes so the choice is made once. Contributed tools
+   * ride along on either — an extension's capability is not conditional on how
+   * the plan comes back.
+   */
+  #orchestratorExtras(
+    adapter: AgentAdapter,
+    spec: TaskSpec,
+  ): Partial<Pick<AgentSpec, 'outputSchema' | 'tools' | 'mcpServers'>> {
+    // Extension capability reaches the model here and nowhere else. The model
+    // picks a tool from its `description` alone, so a contributed tool with a
+    // vague one is a tool that never gets called.
+    const contributed = this.#registry.orchestratorTools();
+    const mcpServers = Object.fromEntries(
+      this.#registry.mcpServers('orchestrator').map((m) => [m.name, m.config]),
+    );
+    const hasMcp = Object.keys(mcpServers).length > 0;
+    if (!adapter.capabilities.customTools && (contributed.length > 0 || hasMcp)) {
+      this.#logger.warn('provider cannot host contributed tools; the orchestrator runs without them', {
+        provider: spec.provider,
+        tools: contributed.map((t) => t.tool.name),
+      });
+    }
+
+    const tools: HostTool[] = adapter.capabilities.customTools
+      ? contributed.map((c) => ({ definition: c.tool, run: c.run }))
+      : [];
+    if (this.#canConverse(adapter)) {
+      tools.unshift(proposePlanTool((plan) => this.#recordPlan(plan, spec.provider)));
+    } else {
+      // Nothing else can read a plan out of prose on this provider.
+      return {
+        outputSchema: PLAN_SCHEMA,
+        ...(tools.length === 0 ? {} : { tools }),
+        ...(hasMcp && adapter.capabilities.customTools ? { mcpServers } : {}),
+      };
+    }
+
+    return {
+      tools,
+      ...(hasMcp ? { mcpServers } : {}),
+    };
+  }
+
+  /**
+   * Turn a proposal into a plan the user can approve.
+   *
+   * Shared by the tool and the schema path so a plan means the same thing
+   * whichever way it arrived — same ids, same provider resolution, same event.
+   */
+  #recordPlan(plan: ProposedPlan, fallbackProvider: string): { planId: string; count: number } {
+    const providerId =
+      this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? fallbackProvider;
+    const stamp = Date.now().toString(36);
+    const tasks = toTaskSpecs(
+      plan,
+      providerId,
+      this.#opts.config.defaultModel,
+      (i) => `t-${stamp}-${i + 1}`,
+    );
+    const { planId } = this.proposePlan(tasks, 'orchestrator', plan.note);
+    return { planId, count: tasks.length };
   }
 
   /** Single-task shortcut: proposes and approves in one step. */
@@ -640,47 +859,31 @@ export class Engine {
 
     const workerProvider =
       this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? spec.provider;
-
-    // Extension capability reaches the model here and nowhere else. The model
-    // picks a tool from its `description` alone, so a contributed tool with a
-    // vague one is a tool that never gets called.
-    const contributed = this.#registry.orchestratorTools();
-    const mcpServers = Object.fromEntries(
-      this.#registry.mcpServers('orchestrator').map((m) => [m.name, m.config]),
-    );
-    if (!adapter.capabilities.customTools && (contributed.length > 0 || Object.keys(mcpServers).length > 0)) {
-      this.#logger.warn('provider cannot host contributed tools; the orchestrator runs without them', {
-        provider: spec.provider,
-        tools: contributed.map((t) => t.tool.name),
-      });
-    }
-
-    const tools = adapter.capabilities.customTools
-      ? contributed.map((c) => ({ definition: c.tool, run: c.run }))
-      : [];
+    const context = {
+      request: spec.instruction,
+      projectDir: this.#opts.projectDir,
+      workspacesAvailable: available,
+      workerProvider,
+      ...(this.#opts.config.defaultModel === undefined
+        ? {}
+        : { workerModel: this.#opts.config.defaultModel }),
+    };
 
     return adapter.start({
       agentId: spec.taskId,
-      task: orchestratorPrompt({
-        request: spec.instruction,
-        projectDir: this.#opts.projectDir,
-        workspacesAvailable: available,
-        workerProvider,
-        ...(this.#opts.config.defaultModel === undefined
-          ? {}
-          : { workerModel: this.#opts.config.defaultModel }),
-      }),
+      // Two briefs, not one with a paragraph switched off. A session that may end
+      // a turn in prose has to be told when *not* to propose, and one that must
+      // emit a plan has to be told to ask first — opposite instructions.
+      task: this.#canConverse(adapter)
+        ? conversationalPrompt(context)
+        : orchestratorPrompt(context),
       // The real checkout, not a worktree: planning against a copy would mean
       // reading a snapshot of the project rather than the project.
       cwd: this.#opts.projectDir,
       ...(spec.model === undefined ? {} : { model: spec.model }),
       ...(this.#effortFor(spec) === undefined ? {} : { effort: this.#effortFor(spec) }),
       guard: buildReadOnlyGuardPolicy(this.#opts.projectDir),
-      outputSchema: PLAN_SCHEMA,
-      ...(tools.length === 0 ? {} : { tools }),
-      ...(Object.keys(mcpServers).length === 0 || !adapter.capabilities.customTools
-        ? {}
-        : { mcpServers }),
+      ...this.#orchestratorExtras(adapter, spec),
     });
   }
 
@@ -768,11 +971,49 @@ export class Engine {
             break;
         }
       }
+      this.#onStreamEnd(agentId, session);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.#emit({ type: 'agent.error', agentId, message });
       this.#safeTransition(agentId, 'FAILED', message);
     }
+  }
+
+  /**
+   * The provider's event stream ended.
+   *
+   * `done` ends a turn; this ends the session. Every deliberate close —
+   * park, discard, a replaced conversation — removes the session from the map
+   * first, so still finding this one here means the provider went away on its
+   * own. Saying so matters most for a conversation: an orchestrator left in IDLE
+   * with a dead session accepts messages and delivers none of them, which is
+   * indistinguishable from being ignored.
+   *
+   * ORPHANED rather than FAILED where it is legal at all, and for the reason
+   * that state exists: nobody chose this, the work is recoverable, and a
+   * re-attach can pick it up.
+   *
+   * Where it is *not* legal, the state machine is saying something worth
+   * listening to rather than something to work around. `AWAITING_APPROVAL`,
+   * `READY_FOR_REVIEW` and `NEEDS_REBASE` have no ORPHANED edge because at those
+   * points nothing is waiting on the session: the work is on disk and publishing
+   * is the core's own git call. Forcing the transition would demote work that is
+   * ready into work that looks lost, and letting `#safeTransition` swallow it
+   * silently would drop the one line that explains where the session went.
+   */
+  #onStreamEnd(agentId: string, session: AgentSession): void {
+    if (this.#sessions.get(agentId) !== session) return;
+    this.#sessions.delete(agentId);
+    const agent = this.#world.agents.get(agentId);
+    if (!agent) return;
+    if (canTransition(agent.state, 'ORPHANED')) {
+      this.#transition(agentId, 'ORPHANED', 'the provider session ended on its own');
+      return;
+    }
+    this.#logger.info('provider session ended with nothing left waiting on it', {
+      agentId,
+      state: agent.state,
+    });
   }
 
   /**
@@ -1164,9 +1405,29 @@ export class Engine {
     return false;
   }
 
+  /**
+   * A turn of the orchestrator's has ended.
+   *
+   * On a conversational session that is all it is. The plan, if there was one,
+   * was recorded by the tool that proposed it, so there is nothing to read out of
+   * the final message and no reason to close anything — the session waits in IDLE
+   * for whatever the user says next. Anything they said while this turn was
+   * running is handed over now, which is the whole reason a queue exists rather
+   * than a refusal.
+   *
+   * On a schema session the turn *is* the answer, so it is read, proposed and
+   * closed exactly as it always was.
+   */
   async #onOrchestratorComplete(agentId: string, structuredOutput: unknown): Promise<void> {
     const agent = this.#world.agents.get(agentId);
     if (!agent) return;
+    const adapter = this.#registry.provider(agent.spec.provider);
+
+    if (adapter && this.#canConverse(adapter)) {
+      this.#safeTransition(agentId, 'IDLE');
+      await this.#deliverQueued(agentId);
+      return;
+    }
 
     let plan: ProposedPlan;
     try {
@@ -1180,23 +1441,9 @@ export class Engine {
       return;
     }
 
-    const providerId =
-      this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? agent.spec.provider;
-    const stamp = Date.now().toString(36);
-    const tasks = toTaskSpecs(
-      plan,
-      providerId,
-      this.#opts.config.defaultModel,
-      (i) => `t-${stamp}-${i + 1}`,
-    );
-
-    this.proposePlan(tasks, 'orchestrator', plan.note);
-    this.#safeTransition(agentId, 'COMPLETED', `proposed ${tasks.length} task(s)`);
-    const session = this.#sessions.get(agentId);
-    if (session) {
-      await session.close().catch(() => undefined);
-      this.#sessions.delete(agentId);
-    }
+    const { count } = this.#recordPlan(plan, agent.spec.provider);
+    this.#safeTransition(agentId, 'COMPLETED', `proposed ${count} task(s)`);
+    await this.#closeSession(agentId);
   }
 
   async answer(agentId: string, requestId: string, text: string, origin: Origin): Promise<void> {
@@ -1266,14 +1513,7 @@ export class Engine {
       );
     }
 
-    const session = this.#sessions.get(agentId);
-    if (session) {
-      // Interrupt first: closing mid-turn is how a provider ends up with a
-      // half-written tool call in the session it will later be asked to resume.
-      await session.interrupt().catch(() => undefined);
-      await session.close().catch(() => undefined);
-      this.#sessions.delete(agentId);
-    }
+    await this.#closeSession(agentId, true);
     this.#transition(agentId, 'PARKED', 'parked by the user');
   }
 
@@ -1312,11 +1552,7 @@ export class Engine {
   }
 
   async discard(agentId: string): Promise<void> {
-    const session = this.#sessions.get(agentId);
-    if (session) {
-      await session.close().catch(() => undefined);
-      this.#sessions.delete(agentId);
-    }
+    await this.#closeSession(agentId);
     const ws = await this.#workspaceFor(agentId);
     if (ws && this.#vcs) {
       await this.#vcs.provider.release(ws, 'discarded');
@@ -1352,6 +1588,29 @@ export class Engine {
     const ws = await this.#vcs.provider.acquire(agent.spec.taskId);
     this.#workspaces.set(agentId, ws);
     return ws;
+  }
+
+  /**
+   * Take a session out of service.
+   *
+   * Removed from the map *before* it is closed, and that order is load-bearing.
+   * Closing ends the event stream; `#pump` reaches the end of it and has to
+   * decide whether that was deliberate, and the only thing it can go on is
+   * whether this is still the session on record. Closing first leaves a window
+   * where park's own close looks exactly like a provider dying — measured, not
+   * theorised: the agent went ORPHANED inside `park`, and the PARKED transition
+   * that followed was rejected as illegal.
+   *
+   * `interrupt` first when a turn may be in flight: closing mid-turn is how a
+   * provider ends up with a half-written tool call in the session it will later
+   * be asked to resume.
+   */
+  async #closeSession(agentId: string, interruptFirst = false): Promise<void> {
+    const session = this.#sessions.get(agentId);
+    if (!session) return;
+    this.#sessions.delete(agentId);
+    if (interruptFirst) await session.interrupt().catch(() => undefined);
+    await session.close().catch(() => undefined);
   }
 
   #requireSession(agentId: string): AgentSession {
@@ -1426,11 +1685,7 @@ export class Engine {
     await this.#vcs.provider.release(ws, 'published');
     this.#emit({ type: 'workspace.released', agentId, workspaceId: ws.id, reason: 'published' });
     this.#workspaces.delete(agentId);
-    const session = this.#sessions.get(agentId);
-    if (session) {
-      await session.close().catch(() => undefined);
-      this.#sessions.delete(agentId);
-    }
+    await this.#closeSession(agentId);
 
     void this.#registry.notifyPublished({
       agentId,

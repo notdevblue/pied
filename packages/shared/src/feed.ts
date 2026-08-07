@@ -1,13 +1,11 @@
+import type { DomainEvent, StoredEvent, TaskSpec } from './events.js';
 import type {
   AgentSnapshot,
-  DomainEvent,
   PendingApproval,
   PlanSnapshot,
   StatusSnapshot,
-  StoredEvent,
-  TaskSpec,
-} from '@pied/shared';
-import { agentLabel, clip } from '@pied/shared';
+} from './commands.js';
+import { agentLabel, clip, short } from './render.js';
 
 /**
  * A project's activity as one conversation.
@@ -21,6 +19,16 @@ import { agentLabel, clip } from '@pied/shared';
  * proposal, a question, a refusal, a publish — and every tool call and thinking
  * block stays behind a drill-in. Four agents running at once stay legible
  * because most of what they do is not worth a line.
+ *
+ * It lives here rather than in the terminal for the reason `renderEvent` does:
+ * this is a switch over `DomainEvent`, and a second one would mean the next
+ * event type shows up in one surface and silently vanishes from the other. The
+ * browser drew a rail of tabs and a per-agent log — the dashboard this replaced —
+ * for exactly as long as the model was only the terminal's.
+ *
+ * Everything here is a plain function over a snapshot and a log. It returns a
+ * semantic model: what was said, by whom, and which of it cannot move without a
+ * person. How that looks is each surface's business.
  */
 
 /**
@@ -130,6 +138,29 @@ const NOTABLE: Partial<Record<string, Tone>> = {
   DISCARDED: 'plain',
 };
 
+/**
+ * Which of those are the task's *own* ending rather than a step in it.
+ *
+ * Only these get the result glyph. Orphaned and needs-rebase are still going, and
+ * drawing either as an outcome would say the work is over when it is waiting for
+ * someone. DISCARDED is out for a different reason: it is what a person decided
+ * about the task, not what the task came back with — the same distinction PARKED
+ * exists to keep away from ORPHANED.
+ */
+const OUTCOME = new Set(['PUBLISHED', 'COMPLETED', 'FAILED']);
+
+/**
+ * A dispatched agent, and its result under it.
+ *
+ * `⏺ Task(…)` / `⎿ …` is the shape Claude Code uses for a subagent, and it is
+ * borrowed on purpose: it is the same relationship — something was called, it did
+ * work out of sight, and one line came back. The old text was `dispatched` next
+ * to the worker's own name, which said who but never that the orchestrator was
+ * the one that called it.
+ */
+const CALL = '⏺';
+const RESULT = '⎿';
+
 export function buildFeed(
   snapshot: StatusSnapshot,
   events: readonly StoredEvent<DomainEvent>[],
@@ -149,18 +180,22 @@ export function buildFeed(
       case 'agent.created': {
         // The orchestrator's instruction *is* what the user asked for, so it is
         // shown as theirs rather than as a task that was dispatched.
-        const orchestrator = (e.kind ?? 'worker') === 'orchestrator';
-        out.push(
-          orchestrator
-            ? { kind: 'said', key, author: { kind: 'you' }, text: e.spec.instruction }
-            : {
-                kind: 'note',
-                key,
-                author: { kind: 'agent', id: e.agentId, label: agentLabel(e.spec) },
-                text: 'dispatched',
-                tone: 'plain',
-              },
-        );
+        if ((e.kind ?? 'worker') === 'orchestrator') {
+          out.push({ kind: 'said', key, author: { kind: 'you' }, text: e.spec.instruction });
+          break;
+        }
+        // Attributed to whoever's plan this came from. A `pied dispatch` is the
+        // user calling a worker directly; anything the orchestrator proposed is
+        // the orchestrator calling one, which is the thing the old line could
+        // not say.
+        const from = snapshot.plans.find((p) => p.planId === e.planId);
+        out.push({
+          kind: 'note',
+          key,
+          author: from?.origin === 'orchestrator' ? { kind: 'plan' } : { kind: 'you' },
+          text: `${CALL} Task(${agentLabel(e.spec)})`,
+          tone: 'plain',
+        });
         break;
       }
       case 'agent.output':
@@ -172,14 +207,26 @@ export function buildFeed(
         if (e.response.type !== 'answer') break;
         out.push({ kind: 'said', key, author: { kind: 'you' }, text: e.response.text });
         break;
+      // A follow-up in a conversation. Drawn where it was said rather than where
+      // it was delivered: the feed is what a person would have heard in the room,
+      // and they said it when they said it. `agent.messageDelivered` adds nothing
+      // a reader wants — the snapshot is where "not read yet" belongs.
+      case 'agent.messageQueued':
+        out.push({ kind: 'said', key, author: { kind: 'you' }, text: e.text });
+        break;
       case 'agent.state': {
         const tone = NOTABLE[e.to];
         if (tone === undefined) break;
+        const said = `${e.to.toLowerCase().replace(/_/g, ' ')}${e.reason ? ` — ${e.reason}` : ''}`;
+        // A worker's outcome hangs off the call that started it. An
+        // orchestrator's does not: nothing called it, so there is no call for a
+        // result to belong to.
+        const isWorker = agents.get(e.agentId)?.kind !== 'orchestrator';
         out.push({
           kind: 'note',
           key,
           author: author(e.agentId),
-          text: `${e.to.toLowerCase().replace(/_/g, ' ')}${e.reason ? ` — ${e.reason}` : ''}`,
+          text: isWorker && OUTCOME.has(e.to) ? `${RESULT} ${said}` : said,
           tone,
         });
         break;
@@ -294,6 +341,17 @@ export function gates(feed: readonly FeedEntry[]): Gate[] {
 }
 
 /**
+ * The other half: what already happened and cannot be acted on.
+ *
+ * Both surfaces split the feed this way — the conversation scrolls and the gates
+ * are pinned — so the split is one function rather than a `!isGate` filter
+ * written twice, each needing its own type predicate to narrow.
+ */
+export function history(feed: readonly FeedEntry[]): (SaidEntry | NoteEntry)[] {
+  return feed.filter((e): e is SaidEntry | NoteEntry => !isGate(e));
+}
+
+/**
  * Which gate the keyboard is aimed at.
  *
  * The oldest one, not the newest: gates queue, and answering them in the order
@@ -301,6 +359,59 @@ export function gates(feed: readonly FeedEntry[]): Gate[] {
  */
 export function defaultGate(feed: readonly FeedEntry[]): string | undefined {
   return gates(feed)[0]?.key;
+}
+
+/**
+ * One line for "what is this one doing".
+ *
+ * A state name answers a different question. Four agents all reading `RUNNING`
+ * tell you nothing about which is stuck on a test and which is halfway through a
+ * file, and that is the question you have when you open a list of them.
+ *
+ * Newest fact wins, with one exception in front: a pending request outranks
+ * everything, because it is the only entry on the list that is not going to move
+ * until you do something. Thinking blocks are skipped — they are drill-in
+ * material, and a half-formed sentence is a worse summary than the tool call
+ * before it.
+ */
+export function agentSummary(
+  events: readonly StoredEvent<DomainEvent>[],
+  agent: AgentSnapshot,
+): string {
+  const first = agent.pending[0];
+  if (first) {
+    return first.kind === 'ask'
+      ? `waiting on you — ${clip(first.text, 200)}`
+      : `waiting on you — permission: ${clip(first.text, 200)}`;
+  }
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!.event;
+    if (!('agentId' in e) || e.agentId !== agent.agentId) continue;
+    switch (e.type) {
+      case 'agent.tool':
+        // A tool that has not reported back is what it is doing *now*; one that
+        // has is the last thing it did, and saying which is which matters when
+        // the difference is a build that hung.
+        return e.status === 'start'
+          ? `running ${e.name} ${short(e.input)}`
+          : `last ran ${e.name}`;
+      case 'agent.validated':
+        return e.phase === 'start'
+          ? `verifying: ${e.command}`
+          : `${e.command} ${e.phase === 'ok' ? 'passed' : 'did not pass'}`;
+      case 'workspace.setup':
+        if (e.phase === 'start') return `preparing its workspace: ${e.command}`;
+        continue;
+      case 'agent.output':
+        if (e.stream === 'thinking') continue;
+        return clip(e.text, 300);
+      case 'agent.messageQueued':
+        return `you said: ${clip(e.text, 200)}`;
+      default:
+        continue;
+    }
+  }
+  return 'nothing yet';
 }
 
 export function authorLabel(a: Author): string {
@@ -314,6 +425,11 @@ export function authorLabel(a: Author): string {
  * on a Bash call is a wall of escaped quotes and a timeout nobody is deciding
  * about. The decision is the command, so that is what the card shows; anything
  * unrecognised falls back to the raw text rather than hiding it.
+ *
+ * The 200-character budget was picked for a terminal column and is kept for a
+ * browser that has more room, deliberately: a permission card is a decision, and
+ * a command long enough to need three lines is one nobody is reading before they
+ * click. The full text is in the transcript either way.
  */
 export function describeTool(text: string): string {
   const at = text.indexOf('{');
@@ -331,18 +447,46 @@ export function describeTool(text: string): string {
   return clip(text, 200);
 }
 
+/** How much is going on, in the three numbers a person actually asks about. */
+export interface Summary {
+  readonly running: number;
+  /** Said but not yet handed over. */
+  readonly queued: number;
+  /** Cannot move until a person acts: questions, permissions, plans, publishes. */
+  readonly waiting: number;
+}
+
+export function summaryOf(snapshot: StatusSnapshot): Summary {
+  return {
+    // IDLE is not running. The orchestrator rests there between turns and stays
+    // there for as long as the conversation lives, so counting it would put a
+    // permanent "1 running" on a project where nothing is happening.
+    running: snapshot.agents.filter(
+      (a) => !['PUBLISHED', 'COMPLETED', 'DISCARDED', 'FAILED', 'IDLE'].includes(a.state),
+    ).length,
+    // Without a count, a message typed mid-turn is indistinguishable from one
+    // that was ignored.
+    queued: snapshot.agents.reduce((n, a) => n + a.queued.length, 0),
+    waiting:
+      snapshot.approvals.length +
+      snapshot.plans.filter((p) => p.status === 'proposed').length +
+      snapshot.agents.reduce(
+        (n, a) => n + a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0),
+        0,
+      ),
+  };
+}
+
+/**
+ * The same three numbers as one line.
+ *
+ * Separate from `summaryOf` because a terminal header has one row and a browser
+ * header can space them out — the counts are the model, the sentence is not.
+ */
 export function summarise(snapshot: StatusSnapshot): string {
-  const live = snapshot.agents.filter(
-    (a) => !['PUBLISHED', 'COMPLETED', 'DISCARDED', 'FAILED'].includes(a.state),
-  ).length;
-  const waiting =
-    snapshot.approvals.length +
-    snapshot.plans.filter((p) => p.status === 'proposed').length +
-    snapshot.agents.reduce(
-      (n, a) => n + a.pending.length + (a.state === 'AWAITING_APPROVAL' ? 1 : 0),
-      0,
-    );
-  const parts = [`${live} running`];
-  if (waiting > 0) parts.push(`${waiting} waiting on you`);
+  const s = summaryOf(snapshot);
+  const parts = [`${s.running} running`];
+  if (s.queued > 0) parts.push(`${s.queued} queued`);
+  if (s.waiting > 0) parts.push(`${s.waiting} waiting on you`);
   return parts.join(' · ');
 }

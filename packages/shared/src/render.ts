@@ -64,6 +64,13 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
       }
       return { category: 'answer', text: `you: ${what}` };
     }
+    case 'agent.messageQueued':
+      return { category: 'answer', text: `you: ${e.text}` };
+    // Deliberately silent: the queued line already carries what was said, and
+    // whether it has been handed over yet is in the snapshot rather than in
+    // history. A second line per message would double the conversation.
+    case 'agent.messageDelivered':
+      return null;
     case 'agent.state':
       return { category: 'state', text: `${e.from} → ${e.to}${e.reason ? ` (${e.reason})` : ''}` };
     case 'guard.denied':
