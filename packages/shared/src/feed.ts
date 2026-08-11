@@ -411,7 +411,36 @@ export function agentSummary(
         continue;
     }
   }
-  return 'nothing yet';
+  // A newly-created session has no output or tool event to inspect yet. Calling
+  // that "nothing yet" made the most important moment — just after the user
+  // asked the orchestrator for help — look indistinguishable from a dropped
+  // request. The lifecycle is a real fact even before the provider speaks.
+  switch (agent.state) {
+    case 'PLAN_PROPOSED':
+      return 'request accepted — starting its session';
+    case 'PROVISIONING':
+      return 'starting its session';
+    case 'RUNNING':
+      return agent.kind === 'orchestrator'
+        ? 'reading the project and planning'
+        : 'working — waiting for its first update';
+    case 'IDLE':
+      return agent.kind === 'orchestrator' ? 'ready for your next message' : 'idle';
+    case 'BLOCKED_ON_USER':
+      return 'waiting on you';
+    case 'REVALIDATING':
+      return 'verifying its work';
+    case 'READY_FOR_REVIEW':
+      return 'preparing review';
+    case 'AWAITING_APPROVAL':
+      return 'waiting for publish approval';
+    case 'PARKED':
+      return 'parked';
+    case 'ORPHANED':
+      return 'session needs attention';
+    default:
+      return 'nothing yet';
+  }
 }
 
 export function authorLabel(a: Author): string {

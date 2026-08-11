@@ -43,9 +43,9 @@ import {
   AgentScreen,
   BrowseScreen,
   ComposeScreen,
-  ProjectScreen,
   ProjectsScreen,
   SetupScreen,
+  WorkbenchScreen,
   type Choice,
 } from './screens.js';
 import { Pager, SystemPanel, type PluginRow } from './overlays.js';
@@ -164,6 +164,14 @@ export function App({
     undefined,
   );
   const [selectedGate, setSelectedGate] = useState<string | undefined>(undefined);
+  // The workbench keeps one agent under the chat pane. This is intentionally
+  // separate from the project-list cursor: shifting attention between workers
+  // must not also move the project that the terminal is connected to.
+  const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(undefined);
+  // `agent.created` is streamed asynchronously. Keep an acknowledgement in
+  // the UI between pressing enter and the first durable event so a request
+  // never looks like it vanished.
+  const [sending, setSending] = useState<{ agentId?: string; text: string } | undefined>(undefined);
   const [choice, setChoice] = useState<
     { title: string; choices: readonly (Choice & { run: () => void })[]; focus: number } | undefined
   >(undefined);
@@ -184,6 +192,25 @@ export function App({
     [project],
   );
   const openGates = useMemo(() => gates(feed), [feed]);
+
+  const agentList: readonly AgentSnapshot[] = project?.snapshot.agents ?? [];
+
+  // Prefer the orchestrator as the default conversation, then keep the person
+  // on whatever worker they chose until it goes away. A freshly-created
+  // orchestrator is selected by `requestPlan` before this effect needs to.
+  useEffect(() => {
+    if (agentList.some((a) => a.agentId === selectedAgentId)) return;
+    setSelectedAgentId(agentList.find((a) => a.kind === 'orchestrator')?.agentId ?? agentList[0]?.agentId);
+  }, [agentList, selectedAgentId]);
+
+  // The local acknowledgement lasts until the daemon has recorded that the
+  // target agent began moving. After that the Agents rail has the authoritative
+  // status and queued-message count.
+  useEffect(() => {
+    if (!sending?.agentId) return;
+    const target = agentList.find((a) => a.agentId === sending.agentId);
+    if (target && target.state !== 'PLAN_PROPOSED') setSending(undefined);
+  }, [agentList, sending]);
 
   // The gate the keyboard is aimed at, oldest first. Re-picked only once the
   // one you were looking at has been answered and is gone.
@@ -239,6 +266,24 @@ export function App({
   };
   const exec = (at: string, command: Command): void => {
     run(() => fleet.execute(at, command));
+  };
+
+  const requestPlan = (
+    at: string,
+    command: Extract<Command, { type: 'plan.request' }>,
+  ): void => {
+    setError(undefined);
+    setSending({ text: 'sending to the orchestrator…' });
+    void fleet
+      .execute(at, command)
+      .then(({ agentId }) => {
+        setSelectedAgentId(agentId);
+        setSending({ agentId, text: 'orchestrator accepted the request — starting…' });
+      })
+      .catch((err: unknown) => {
+        setSending(undefined);
+        setError(err instanceof Error ? err.message : String(err));
+      });
   };
 
   /**
@@ -326,6 +371,8 @@ export function App({
     setScreen({ kind: 'project', dir: at });
     setDraft(EMPTY_DRAFT);
     setAnswerTo(undefined);
+    setSelectedAgentId(undefined);
+    setSending(undefined);
     setScroll(0);
   };
 
@@ -535,10 +582,8 @@ export function App({
         text,
       });
     }
-    exec(at, { type: 'plan.request', request: text });
+    requestPlan(at, { type: 'plan.request', request: text });
   };
-
-  const agentList: readonly AgentSnapshot[] = project?.snapshot.agents ?? [];
 
   useInput((input, key) => {
     // ctrl+c twice, the way every terminal program does it.
@@ -606,7 +651,7 @@ export function App({
       }
       setLastModel(action.model);
       setScreen({ kind: 'project', dir: screen.dir });
-      return exec(screen.dir, {
+      return requestPlan(screen.dir, {
         type: 'plan.request',
         request: action.request,
         ...(action.model.length === 0 ? {} : { model: action.model }),
@@ -695,6 +740,22 @@ export function App({
       if (key.return) return fleet.connect(at, true);
       return;
     }
+
+    // Keep the prose input focused while letting the person inspect a worker
+    // immediately. Plain arrows still operate the gate queue or transcript;
+    // the modifier is the visible boundary between those two actions.
+    if (key.shift && (key.upArrow || key.downArrow) && agentList.length > 0) {
+      const ordered = [...agentList].sort((a, b) =>
+        a.kind === b.kind ? 0 : a.kind === 'orchestrator' ? -1 : 1,
+      );
+      const current = Math.max(0, ordered.findIndex((a) => a.agentId === selectedAgentId));
+      const next = Math.min(
+        ordered.length - 1,
+        Math.max(0, current + (key.upArrow ? -1 : 1)),
+      );
+      setScroll(0);
+      return setSelectedAgentId(ordered[next]?.agentId);
+    }
     const selected = openGates.find((g) => g.key === selectedGate);
     const empty = draft.value.length === 0;
 
@@ -774,6 +835,8 @@ export function App({
         listCursor,
         feed,
         selectedGate,
+        selectedAgentId,
+        sending: sending?.text,
         draft,
         answerTo,
         slash: slashMatches(draft.value),
@@ -800,6 +863,8 @@ function renderScreen(p: {
   listCursor: number;
   feed: readonly FeedEntry[];
   selectedGate: string | undefined;
+  selectedAgentId: string | undefined;
+  sending: string | undefined;
   draft: Draft;
   answerTo: { agentId: string } | undefined;
   slash: readonly SlashCommand[] | undefined;
@@ -905,10 +970,12 @@ function renderScreen(p: {
     );
   }
   return (
-    <ProjectScreen
+    <WorkbenchScreen
       project={view}
       feed={p.feed}
-      selected={p.selectedGate}
+      selectedAgentId={p.selectedAgentId}
+      selectedGate={p.selectedGate}
+      sending={p.sending}
       draft={p.draft}
       answerTo={p.answerTo}
       slash={p.slash}

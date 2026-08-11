@@ -286,12 +286,15 @@ describe.skipIf(!runnable)('pied tui, in a terminal', () => {
     }
   }, 60_000);
 
-  it('opens a conversation on enter, with a prompt that asks for words', async () => {
+  it('opens the workbench on enter, with a prompt that asks for words', async () => {
     const t = await open();
     try {
       await t.press(ENTER);
-      await t.see('Nothing has happened in this project yet');
+      await t.see('Project');
       const text = t.text();
+      expect(text).toContain('Agents');
+      expect(text).toContain('Chat');
+      expect(text).toContain('No agent has been started yet.');
       expect(text).toContain('what needs doing?');
       expect(text).toContain('⏎ send');
     } finally {

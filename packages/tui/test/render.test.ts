@@ -20,6 +20,7 @@ const ENTER = '\r';
 const CTRL_J = '\n';
 const DOWN = `${ESC}[B`;
 const RIGHT = `${ESC}[C`;
+const SHIFT_DOWN = `${ESC}[1;2B`;
 const FAINT = `${ESC}[2m`;
 
 function spec(taskId: string, title: string, instruction = `do ${taskId}`): TaskSpec {
@@ -119,6 +120,7 @@ function factory(calls: { dir: string; command: Command }[]): ClientFactory {
         if (c.type === 'query.status') return snapshots[e.dir];
         if (c.type === 'query.events') return { events: events[e.dir] ?? [] };
         if (c.type === 'query.diff') return { diff: '--- a\n+++ b\n+one line' };
+        if (c.type === 'plan.request') return { agentId: 'orch' };
         return { ok: true };
       },
       onMessage: () => undefined,
@@ -190,11 +192,14 @@ describe('opening it', () => {
     expect(plain(r)).toMatch(/archive\s+off/);
   });
 
-  it('opens a conversation on enter, with the input asking for words', async () => {
+  it('opens a three-pane workbench with the input asking for words', async () => {
     const r = await open();
     await press(r, ENTER);
     const frame = plain(r);
-    expect(frame).toContain('fix the redirect and add a test');
+    expect(frame).toContain('Project');
+    expect(frame).toContain('Agents');
+    expect(frame).toContain('Chat');
+    expect(frame).toContain('needs you (4)');
     expect(frame).toContain('what needs doing?');
     // A card is up, so enter decides it; the footer says so rather than
     // offering `⏎ send`, which is not what the key does right now.
@@ -213,6 +218,25 @@ describe('the conversation', () => {
       dir: PIED.dir,
       command: { type: 'plan.request', request: 'make the docs match' },
     });
+  });
+
+  it('acknowledges a request before the daemon has streamed its first agent event', async () => {
+    const r = await open();
+    await press(r, ENTER);
+    await type(r, 'make the docs match');
+    await press(r, ENTER);
+    await tick();
+    expect(plain(r)).toContain('orchestrator accepted the request');
+  });
+
+  it('switches the visible agent without taking focus from the prompt', async () => {
+    const r = await open();
+    await press(r, ENTER);
+    expect(plain(r)).toContain('Chat · fix the login redirect');
+    await press(r, SHIFT_DOWN);
+    expect(plain(r)).toContain('Chat · add a regression test');
+    await type(r, 'still typing');
+    expect(plain(r)).toContain('> still typing');
   });
 
   it('takes several lines, because ctrl+j is not enter', async () => {

@@ -5,6 +5,7 @@ import type {
   Author,
   DomainEvent,
   FeedEntry,
+  Gate,
   RenderedLine,
   StoredEvent,
 } from '@pied/shared';
@@ -311,6 +312,309 @@ export function ProjectScreen({
               : footer(answerTo !== undefined, gateCount, gateAt, draft.value.length === 0),
           width,
         )}
+      </Text>
+    </Box>
+  );
+}
+
+/**
+ * The everyday project view.
+ *
+ * A conversation alone made a request feel as though it disappeared until the
+ * orchestrator chose to speak. A separate agent picker fixed that information
+ * problem but made watching two workers a sequence of detours. This keeps the
+ * project, every agent, and the selected agent's conversation visible at once.
+ *
+ * The input still owns the keyboard. `shift+up/down` only changes which agent
+ * is being watched, so a person can inspect work without entering a nav mode or
+ * making ordinary letters unsafe to type.
+ */
+export function WorkbenchScreen({
+  project,
+  feed,
+  selectedAgentId,
+  selectedGate,
+  sending,
+  draft,
+  answerTo,
+  slash,
+  choice,
+  cols,
+  rows,
+  scroll,
+  tick,
+  error,
+}: {
+  project: ProjectView;
+  feed: readonly FeedEntry[];
+  selectedAgentId: string | undefined;
+  selectedGate: string | undefined;
+  /** UI-local acknowledgement before the daemon has streamed its first event. */
+  sending: string | undefined;
+  draft: Draft;
+  answerTo: { agentId: string } | undefined;
+  slash: readonly { name: string; help: string }[] | undefined;
+  choice: { title: string; choices: readonly Choice[]; focus: number } | undefined;
+  cols: number;
+  rows: number;
+  scroll: number;
+  tick: number;
+  error: string | undefined;
+}) {
+  const p = usePalette();
+  // Three useful columns need room for the agent title and a chat line. On a
+  // small terminal, retain the previous conversation frame rather than drawing
+  // three meaningless slivers.
+  if (cols < 78 || project.status !== 'connected') {
+    return (
+      <ProjectScreen
+        project={project}
+        feed={feed}
+        selected={selectedGate}
+        draft={draft}
+        answerTo={answerTo}
+        slash={slash}
+        choice={choice}
+        cols={cols}
+        rows={rows}
+        scroll={scroll}
+        tick={tick}
+        error={error}
+      />
+    );
+  }
+
+  const width = cols - 2;
+  const middle = Math.max(22, Math.floor((width - 6) * 0.3));
+  const left = Math.max(17, Math.floor((width - 6) * 0.22));
+  const right = Math.max(1, width - left - middle - 6);
+  const height = Math.max(1, rows - 2);
+  const agents = [...project.snapshot.agents].sort((a, b) =>
+    a.kind === b.kind ? 0 : a.kind === 'orchestrator' ? -1 : 1,
+  );
+  const selected = agents.find((a) => a.agentId === selectedAgentId) ?? agents[0];
+  const gateList = feed.filter(isGate);
+  const gate = gateList.find((g) => g.key === selectedGate) ?? gateList[0];
+  const gateAt = Math.max(0, gateList.findIndex((g) => g.key === gate?.key));
+
+  return (
+    <Box flexDirection="column" width={cols} height={rows} paddingX={1}>
+      <Box>
+        <Text bold>{fit(project.entry.name, 24)}</Text>
+        <Text color={p.muted}>{`  ${summarise(project.snapshot)}`}</Text>
+        <Box flexGrow={1} />
+        <Text color={p.muted}>esc projects</Text>
+      </Box>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+      <Box height={height}>
+        <ProjectRail project={project} gates={gateList} width={left} height={height} />
+        <Divider height={height} />
+        <AgentRail
+          agents={agents}
+          selectedAgentId={selected?.agentId}
+          events={project.events}
+          width={middle}
+          height={height}
+          tick={tick}
+        />
+        <Divider height={height} />
+        <ChatPane
+          agent={selected}
+          events={project.events}
+          gate={gate}
+          gateCount={gateList.length}
+          gateAt={gateAt}
+          sending={sending}
+          draft={draft}
+          answerTo={answerTo}
+          slash={slash}
+          choice={choice}
+          width={right}
+          height={height}
+          scroll={scroll}
+          error={error}
+        />
+      </Box>
+    </Box>
+  );
+}
+
+function Divider({ height }: { height: number }) {
+  const p = usePalette();
+  return (
+    <Box flexDirection="column" width={3}>
+      {Array.from({ length: height }, (_, i) => (
+        <Text key={i} color={p.muted}>{' │ '}</Text>
+      ))}
+    </Box>
+  );
+}
+
+function ProjectRail({
+  project,
+  gates,
+  width,
+  height,
+}: {
+  project: ProjectView;
+  gates: readonly Gate[];
+  width: number;
+  height: number;
+}) {
+  const p = usePalette();
+  const live = project.status === 'connected';
+  const lines = [
+    project.entry.name,
+    live ? summarise(project.snapshot) : status(project),
+    ' ',
+    gates.length === 0 ? 'no decisions waiting' : `needs you (${gates.length})`,
+    ...gates.map((g) => fit(`! ${authorLabel(g.author)} — ${gateLabel(g)}`, width)),
+  ];
+  return (
+    <Box flexDirection="column" width={width} height={height}>
+      <Text bold>Project</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+      {lines.slice(0, Math.max(1, height - 2)).map((line, i) => (
+        <Text key={`${i}:${line}`} color={i >= 3 && gates.length > 0 ? p.attention : i === 1 ? p.muted : undefined} wrap="truncate">
+          {fit(line, width)}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+function gateLabel(gate: Gate): string {
+  switch (gate.kind) {
+    case 'question':
+      return gate.text;
+    case 'permission':
+      return `permission: ${gate.detail}`;
+    case 'plan':
+      return `${gate.tasks.length} task(s) proposed`;
+    case 'publish':
+      return 'publish approval';
+    case 'outbound':
+      return gate.title;
+  }
+}
+
+function AgentRail({
+  agents,
+  selectedAgentId,
+  events,
+  width,
+  height,
+  tick,
+}: {
+  agents: readonly AgentSnapshot[];
+  selectedAgentId: string | undefined;
+  events: readonly StoredEvent<DomainEvent>[];
+  width: number;
+  height: number;
+  tick: number;
+}) {
+  const p = usePalette();
+  const room = Math.max(1, height - 2);
+  return (
+    <Box flexDirection="column" width={width} height={height}>
+      <Text bold>Agents</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+      {agents.length === 0 && <Text color={p.muted}>none yet</Text>}
+      {agents.slice(0, Math.max(1, Math.floor(room / 2))).map((agent) => {
+        const look = STATE_LOOK[agent.state];
+        const glyph = agent.state === 'RUNNING' ? (SPINNER[tick % SPINNER.length] ?? '✱') : look.glyph;
+        const selected = agent.agentId === selectedAgentId;
+        return (
+          <Box key={agent.agentId} flexDirection="column">
+            <Text inverse={selected} bold={selected} {...toneStyle(p, look.tone)} wrap="truncate">
+              {fit(`${selected ? '▸' : ' '} ${glyph} ${agent.kind === 'orchestrator' ? 'plan · ' : ''}${agentLabel(agent.spec)}`, width)}
+            </Text>
+            <Text color={selected ? undefined : p.muted} wrap="truncate">
+              {fit(`   ${agentSummary(events, agent)}`, width)}
+            </Text>
+          </Box>
+        );
+      })}
+    </Box>
+  );
+}
+
+function ChatPane({
+  agent,
+  events,
+  gate,
+  gateCount,
+  gateAt,
+  sending,
+  draft,
+  answerTo,
+  slash,
+  choice,
+  width,
+  height,
+  scroll,
+  error,
+}: {
+  agent: AgentSnapshot | undefined;
+  events: readonly StoredEvent<DomainEvent>[];
+  gate: Gate | undefined;
+  gateCount: number;
+  gateAt: number;
+  sending: string | undefined;
+  draft: Draft;
+  answerTo: { agentId: string } | undefined;
+  slash: readonly { name: string; help: string }[] | undefined;
+  choice: { title: string; choices: readonly Choice[]; focus: number } | undefined;
+  width: number;
+  height: number;
+  scroll: number;
+  error: string | undefined;
+}) {
+  const p = usePalette();
+  const inputRows = choice ? 2 : wrap(draft.value, Math.max(1, width - 3)).length;
+  const menuRows = slash && !choice ? Math.min(slash.length, 6) : 0;
+  const gateLines = gate ? renderEntry(p, gate, false, width).slice(0, 3) : [];
+  const chrome = 4 + Math.max(1, inputRows) + menuRows + gateLines.length + (error ? 1 : 0);
+  const transcriptHeight = Math.max(1, height - chrome);
+  const transcript = agent
+    ? transcriptLines(eventsForAgent(events, agent.agentId), width)
+    : [];
+  const behind = Math.min(scroll, Math.max(0, transcript.length - transcriptHeight));
+  const shown = visibleSlice(transcript, behind > 0 ? transcriptHeight - 1 : transcriptHeight, behind);
+  const meta = agent
+    ? [agent.state, agent.spec.provider, agent.spec.model].filter(Boolean).join(' · ')
+    : 'select an agent to inspect it';
+
+  return (
+    <Box flexDirection="column" width={width} height={height}>
+      <Text bold>{fit(`Chat${agent ? ` · ${agentLabel(agent.spec)}` : ''}`, width)}</Text>
+      <Text color={p.muted} wrap="truncate">{fit(meta, width)}</Text>
+      <Text color={p.muted}>{'─'.repeat(Math.max(0, width))}</Text>
+      <Box flexDirection="column" height={transcriptHeight} justifyContent="flex-end">
+        {sending && <Text color={p.attention}>{fit(sending, width)}</Text>}
+        {!sending && transcript.length === 0 && agent && (
+          <Text color={p.muted}>{fit(agentSummary(events, agent), width)}</Text>
+        )}
+        {!agent && <Text color={p.muted}>No agent has been started yet.</Text>}
+        {shown.map((line, i) => (
+          <Text key={i} {...categoryStyle(p, line.category)} wrap="truncate">{line.text}</Text>
+        ))}
+        {behind > 0 && <Text color={p.accent}>{`↑ ${behind} earlier`}</Text>}
+      </Box>
+      {gateLines.length > 0 && (
+        <Box flexDirection="column">
+          {gateLines.map((line, i) => <Text key={i} {...line.style} wrap="truncate">{line.text}</Text>)}
+        </Box>
+      )}
+      {error && <Text color={p.danger} wrap="truncate">{fit(error, width)}</Text>}
+      {choice ? (
+        <ChoiceRow title={choice.title} choices={choice.choices} focus={choice.focus} width={width} />
+      ) : (
+        <Prompt draft={draft} answerTo={answerTo} width={width} />
+      )}
+      {slash && !choice && <SlashMenu commands={slash} width={width} />}
+      <Text color={p.muted} wrap="truncate">
+        {fit(`⇧↑↓ agent · ${choice ? '←→ choose · ⏎ do it · esc cancel' : footer(answerTo !== undefined, gateCount, gateAt, draft.value.length === 0)}`, width)}
       </Text>
     </Box>
   );
