@@ -64,6 +64,11 @@ export type DomainEvent =
       readonly type: 'agent.session';
       readonly agentId: string;
       readonly providerSessionId: string;
+      /**
+       * The model the provider actually resolved. `spec.model` is what was asked
+       * for; this is what ran. Absent in logs written before providers reported it.
+       */
+      readonly model?: string;
     }
   | {
       readonly type: 'agent.output';

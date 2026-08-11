@@ -295,6 +295,29 @@ packages/
   a project that disagrees wins — the same direction the plugin search path
   resolves in. `pied config set --machine` writes the middle one, and warnings
   say which layer a bad value came from.
+- **A session never starts without a model, and the engine refuses rather than
+  letting the provider pick.** Passing no model reads like "the sensible default"
+  and is not one: measured on `provider-claude`, the SDK resolves
+  `claude-opus-4-5-20251101` regardless of `~/.claude/settings.json`, regardless
+  of `settingSources`, and regardless of which model is newest. Twenty agents on
+  one machine ran that way and nobody knew until the usage report. `#modelFor` is
+  the single place it resolves — `spec.model ?? config.defaultModel`, or an
+  `EngineError` naming the command that fixes it. It will not guess the first
+  entry a provider advertises, because choosing a model is choosing what it costs.
+  Checked *before* anything is written (`approvePlan`, `requestPlan`): `#startAgent`
+  is fire-and-forget, so the alternative was five agents that all fail. `doctor`
+  reports the same gap as a **fail** for a headless setup, and the first-run screen
+  has no "provider default" entry for the model — effort keeps its blank, because
+  an unset effort costs nothing.
+- **`agent.review.model` and `agent.screen.model` fall back to `defaultModel`.**
+  They used to fall through to the provider's pick, which made the reviewer — on
+  by default, one session per validated turn — the quietest way to spend money
+  here.
+- **`agent.session` carries the model the provider actually resolved.** `spec.model`
+  is what was asked for; this is what ran, and when nothing was asked for it is the
+  only place the answer exists. The SDK reports it on `init` and `provider-claude`
+  used to drop it, so the log could not name the model that had been billed —
+  finding out took an experiment after the fact.
 - **Model is a picker, and the list comes from the providers.** `probe()` is
   where a provider advertises what it can run, so the UI asks for that list
   rather than carrying a copy that is wrong the first time a provider adds a

@@ -79,11 +79,13 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
       detail: 'no provider plugin loaded, so no agent can be dispatched',
     });
   }
+  const advertised: string[] = [];
   for (const id of providerIds) {
     const adapter = deps.registry.provider(id);
     if (!adapter) continue;
     try {
       const probe = await adapter.probe();
+      advertised.push(...probe.models);
       checks.push({
         id: `provider.${id}.available`,
         status: probe.available ? 'pass' : 'fail',
@@ -134,6 +136,28 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         command: `pied config set defaultProvider ${providerIds[0] ?? '<provider-id>'}`,
         automatable: false,
         reason: 'Only the user knows which of the loaded providers they meant.',
+      },
+    });
+  }
+
+  // Which model gets used --------------------------------------------------
+  //
+  // A failure, not a warning: `Engine` refuses to start a session without one
+  // rather than let the provider's SDK pick. Passing no model looked like "the
+  // sensible default" and was measured as `claude-opus-4-5-20251101` on
+  // provider-claude, unaffected by anything the user had configured — and the log
+  // could not name it afterwards.
+  if (deps.config.defaultModel === undefined) {
+    checks.push({
+      id: 'config.defaultModel',
+      status: 'fail',
+      detail:
+        'no defaultModel is set, so no agent can be dispatched' +
+        (advertised.length > 0 ? ` — loaded providers advertise: ${advertised.join(', ')}` : ''),
+      fix: {
+        command: `pied config set --machine defaultModel ${advertised[0] ?? '<model>'}`,
+        automatable: false,
+        reason: 'Choosing a model is choosing what it costs, which is the user\'s call.',
       },
     });
   }

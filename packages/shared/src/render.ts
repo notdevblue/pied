@@ -71,6 +71,10 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
     // history. A second line per message would double the conversation.
     case 'agent.messageDelivered':
       return null;
+    // Worth a line for the one reason the field exists: what ran is not always
+    // what was asked for, and this is the only place it is stated.
+    case 'agent.session':
+      return e.model === undefined ? null : { category: 'state', text: `model ${e.model}` };
     case 'agent.state':
       return { category: 'state', text: `${e.from} → ${e.to}${e.reason ? ` (${e.reason})` : ''}` };
     case 'guard.denied':

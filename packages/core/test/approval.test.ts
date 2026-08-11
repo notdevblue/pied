@@ -32,7 +32,7 @@ describe('outbound approvals', () => {
     writeFileSync(join(work, 'a.txt'), 'a\n', 'utf8');
     writeFileSync(
       join(work, 'pied.config.json'),
-      JSON.stringify({ defaultProvider: 'fake' }),
+      JSON.stringify({ defaultProvider: 'fake', defaultModel: 'fake-model' }),
       'utf8',
     );
     execFileSync('git', ['add', '-A'], { cwd: work, windowsHide: true });
