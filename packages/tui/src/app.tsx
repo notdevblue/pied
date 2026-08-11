@@ -444,6 +444,17 @@ export function App({
           choices: [
             cancel,
             { label: 'view diff', run: decide(() => openDiff(at, gate.agentId)) },
+            // Only when there is something to sync onto. Offered here rather than
+            // left to the CLI because the card already says the check did not see
+            // what has landed since, and a caveat with no key next to it is a nag.
+            ...(gate.staleBasis
+              ? [
+                  {
+                    label: 'sync & re-check',
+                    run: decide(() => exec(at, { type: 'agent.rebase', agentId: gate.agentId })),
+                  },
+                ]
+              : []),
             {
               label: 'discard',
               run: decide(() => exec(at, { type: 'agent.discard', agentId: gate.agentId })),

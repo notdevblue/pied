@@ -6,6 +6,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { Command, ClientMessage, Origin, ServerMessage } from '@pied/shared';
 import { DEFAULT_HOST, PIED_VERSION } from '@pied/shared';
 import { toPiedError } from './bus.js';
+import { staleConfigKeys } from './config.js';
 import { piedHome } from './paths.js';
 import { registerProject } from './projects.js';
 import type { Runtime } from './runtime.js';
@@ -216,6 +217,17 @@ export class Daemon {
       // projectDir is part of the health check on purpose. The port is global
       // but a daemon serves exactly one project, so a client that skipped this
       // could silently drive the wrong repository.
+      // The same kind of fact as startedAt, for the configuration rather than the
+      // build: which settings this process is honouring that the file no longer
+      // says. Only this process can answer it — the snapshot it booted with is in
+      // memory and nowhere else, which is why `pied doctor` reading the file could
+      // not see the gap and reported itself fixed.
+      //
+      // Key names and never values. A diagnosis needs to say which setting went
+      // stale; nothing needs the contents of a configuration from an endpoint that
+      // asks for no token. Omitted entirely when the answer is not knowable, so a
+      // client cannot read silence as "current".
+      const stale = staleConfigKeys(this.#runtime.config, this.#runtime.projectDir);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
         // startedAt so a client can tell this daemon is older than the build
@@ -226,6 +238,7 @@ export class Daemon {
           version: PIED_VERSION,
           projectDir: this.#runtime.projectDir,
           startedAt: this.#startedAt,
+          ...(stale === undefined ? {} : { staleConfigKeys: stale }),
         }),
       );
       return;

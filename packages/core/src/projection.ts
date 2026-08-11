@@ -8,7 +8,7 @@ import type {
   StoredEvent,
   TaskSpec,
 } from '@pied/shared';
-import { TERMINAL_STATES } from '@pied/shared';
+import { STALE_ABLE, TERMINAL_STATES } from '@pied/shared';
 
 /**
  * Fold the event log into current state.
@@ -49,6 +49,18 @@ export interface AgentRecord {
    * should be able to tell those apart at a glance.
    */
   validation?: { ok: boolean; command: string };
+  /**
+   * What was published after this agent's last passing check, and how much of it
+   * predates its last clean sync.
+   *
+   * Held here rather than in the engine because a warning that disappears on a
+   * daemon restart is worse than no warning: the check really is older than the
+   * work, and the only thing lost would be the sentence that said so. Both halves
+   * are needed — a sync with no session to re-validate advances `synced` and
+   * proves nothing, and a `pied validate` in an unsynced tree is a pass with an
+   * even older basis than it looks.
+   */
+  staleBasis: { publishedBy: string[]; synced: number };
   review?: { summary: string; findings: { detail: string; file?: string }[] };
   lastError?: string;
 }
@@ -141,6 +153,7 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
         changedFiles: [],
         pending: [],
         queued: [],
+        staleBasis: { publishedBy: [], synced: 0 },
       });
       break;
 
@@ -240,6 +253,31 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       break;
     }
 
+    case 'workspace.synced': {
+      const a = world.agents.get(e.agentId);
+      // A merge that stopped at a conflict left the tree on neither base, so it
+      // has taken nothing in. Advancing here would be the one lie this field
+      // exists to prevent.
+      if (a && !(e.conflicts && e.conflicts.length > 0)) {
+        a.staleBasis.synced = a.staleBasis.publishedBy.length;
+      }
+      break;
+    }
+
+    // Every other unpublished agent is now behind, whether or not it touched one
+    // of the same files. `findStaleAgents` decides who the core rebases itself;
+    // this records the fact for everyone, because file overlap answers "will the
+    // merge conflict" and not "is this still true".
+    case 'publish.completed': {
+      if (!e.ok) break;
+      for (const a of world.agents.values()) {
+        if (a.agentId === e.agentId) continue;
+        if (!STALE_ABLE.includes(a.state)) continue;
+        a.staleBasis.publishedBy.push(e.agentId);
+      }
+      break;
+    }
+
     case 'publish.requested': {
       const a = world.agents.get(e.agentId);
       if (a) a.changedFiles = [...e.changedFiles];
@@ -259,6 +297,16 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       if (a) {
         a.validation =
           e.phase === 'start' ? undefined : { ok: e.phase === 'ok', command: e.command };
+      }
+      // A pass clears only what the tree actually contained when it ran. The two
+      // ways to get this wrong both end with a surface claiming more than
+      // happened: clearing on the sync alone covers a rebase whose re-validation
+      // never ran, and clearing on any pass at all covers a `pied validate` in a
+      // tree that never took the publish in. Anything appended after the last
+      // sync survives, and is still owed a run.
+      if (a && e.phase === 'ok' && a.staleBasis.synced > 0) {
+        a.staleBasis.publishedBy = a.staleBasis.publishedBy.slice(a.staleBasis.synced);
+        a.staleBasis.synced = 0;
       }
       break;
     }
@@ -297,14 +345,13 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
       });
       break;
 
-    // Streaming output, tool traces, guard denials and publish results are
-    // history for the UI to render; they add nothing to derived state.
+    // Streaming output, tool traces and guard denials are history for the UI to
+    // render; they add nothing to derived state.
     case 'daemon.started':
     case 'agent.output':
     case 'agent.tool':
     case 'guard.denied':
     case 'publish.approved':
-    case 'publish.completed':
       break;
   }
 
@@ -329,6 +376,9 @@ export function toAgentSnapshot(a: AgentRecord): AgentSnapshot {
     ...(a.model === undefined ? {} : { model: a.model }),
     changedFiles: [...a.changedFiles],
     ...(a.validation === undefined ? {} : { validation: a.validation }),
+    ...(a.staleBasis.publishedBy.length === 0
+      ? {}
+      : { staleBasis: { publishedBy: [...a.staleBasis.publishedBy], synced: a.staleBasis.synced } }),
     ...(a.review === undefined ? {} : { review: a.review }),
     pending: a.pending.map((p) => ({
       requestId: p.requestId,

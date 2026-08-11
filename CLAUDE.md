@@ -272,6 +272,45 @@ packages/
   answers "unknown", and being unable to check is not evidence of a problem.
   `probe()` used to claim authentication could not be checked without spending
   a request, which stopped being true when the CLI grew the subcommand.
+- **`provider-claude` spawns the CLI itself, and the only reason is that
+  something has to be watching stdout.** The SDK parses every stdout line as
+  stream-json and throws the `JSON.parse` SyntaxError straight through the
+  caller's `for await`, so one plain sentence on that pipe killed an agent with
+  `Unexpected token 'C', "Claude con"... is not valid JSON` and nothing else —
+  Node truncates the snippet to ten characters and the line itself existed
+  nowhere, so nobody could say afterwards what the CLI had been trying to tell
+  us. There is no stdout callback and no pluggable transport, so
+  `spawnClaudeCodeProcess` is the seam and `spawn.ts` owns it: stdout goes
+  through a tap on its way to the SDK. Two things move as a consequence —
+  stderr is wired there rather than through `options.stderr`, which a custom
+  spawn makes dead, and the SDK's `existsSync` pre-flight is gone, which is
+  affordable only because nothing here sets `pathToClaudeCodeExecutable` and
+  `probe()` reports a missing CLI before a dispatch anyway.
+- **Only the lines stream-json would reject are kept, and they go to the daemon
+  log rather than the event log.** Every assistant message, tool input and tool
+  result on that stream is a JSON object, so skipping lines that start with `{`
+  excludes the conversation — the part that can carry a token the agent happened
+  to read — by construction rather than by a pattern. There is no redactor on
+  purpose: a hand-written `sk-…|ghp_…|bearer` matcher misses most real secrets
+  while looking like a boundary. Bounded at 2000 from the end, the same shape as
+  the core's `tail` on a failed validation, and `tail` is copied into the plugin
+  because `@pied/plugin-api` is the only thing a plugin may import.
+- **A parse failure while a session is *starting* is reopened twice; one past
+  that is not.** Measured, not theorised: five agents dispatched at once, one
+  died on the first line of stdout, and re-dispatching the identical task
+  straight afterwards worked — a transient contaminant on a stream that is only
+  read once cost a whole agent. The budget is `MAX_VALIDATION_RETRIES`'s two, and
+  running out still ends in FAILED, because a silent success would be worse than
+  a bad answer. The line is the session id: emitting `session` is what makes the
+  provider's id durable and re-attachable, so a new CLI process after that would
+  leave the log naming a session that no longer exists and a restart re-attaching
+  to the wrong one. Before it, nothing is claimed and nothing has been shown, so
+  the task is simply asked again — which is why the outbox exists, and why it is
+  cleared on `init`. A reopen is invisible to the core (there is no state for it
+  and `AgentEvent` has no way to mention one) and loud in the daemon log, which
+  is the whole trade: a retry that left no trace would be its own blind spot.
+  The diagnostic is written on *every* parse failure, retried or not, because
+  "what did it actually print" has to be answerable either way.
 - **A running process does not pick up a rebuild, and now says so.** The TUI
   watches the mtime of its own entry, and the daemon reports `startedAt` on
   `/health`; either being older than the build on disk puts one line at the

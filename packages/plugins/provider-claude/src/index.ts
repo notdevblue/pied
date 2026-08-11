@@ -23,7 +23,9 @@ import {
 } from '@pied/plugin-api';
 import { decide, type PendingRequest } from './permissions.js';
 import { NOT_LOGGED_IN, checkAuth } from './auth.js';
+import { ProviderOutput, isUnreadableOutput } from './output.js';
 import { AsyncQueue } from './queue.js';
+import { spawnClaude, type SpawnFor } from './spawn.js';
 import { toSdkTools } from './tools.js';
 
 /**
@@ -44,6 +46,39 @@ import { toSdkTools } from './tools.js';
  */
 
 const KNOWN_MODELS = ['fable', 'opus', 'sonnet', 'haiku'];
+
+/** How much of each stderr chunk is worth a debug line while things are going well. */
+const STDERR_LOG_CHARS = 500;
+
+/**
+ * How many times a *starting* session may be reopened after the CLI writes
+ * something the stream-json parser cannot read.
+ *
+ * Two, mirroring the core's `MAX_VALIDATION_RETRIES`, so three attempts in all.
+ * The budget exists because this failure has been observed as a race and not as
+ * a fault: five agents dispatched at once, one died on the first line of stdout,
+ * and re-dispatching the identical task straight afterwards worked. A transient
+ * contaminant on a stream that is only ever read once cost a whole agent, and a
+ * bounded reopen is the cheapest honest answer — the alternative of retrying
+ * forever would hide a CLI that is genuinely broken, which is why the budget is
+ * small and running out still ends in FAILED.
+ *
+ * Deliberately narrow in two directions:
+ *
+ *  - **Only before the session id is known.** Emitting `session` is what makes
+ *    the provider's session id durable and re-attachable; reopening after that
+ *    would leave the log naming a session that no longer exists, and a restart
+ *    would re-attach to the wrong one. Before it, nothing has been claimed and
+ *    nothing has been shown to anyone, so the task can simply be asked again.
+ *  - **Only for unreadable output.** A refused spawn, a missing executable or a
+ *    signed-out CLI fail the same way every time; retrying those spends the
+ *    user's minutes to reprint an answer they already had.
+ *
+ * The diagnostic is written on *every* parse failure, retried or not — the
+ * question "what did it actually print" has to be answerable whether or not a
+ * reopen was allowed.
+ */
+const MAX_START_RETRIES = 2;
 
 /**
  * Everything that can change something, refused by name.
@@ -180,11 +215,11 @@ function parseAskInput(input: Record<string, unknown>): ParsedQuestion {
   return { question, options };
 }
 
-class ClaudeSession implements AgentSession {
+export class ClaudeSession implements AgentSession {
   readonly id: string;
   readonly events = new AsyncQueue<AgentEvent>();
 
-  readonly #input = new AsyncQueue<SDKUserMessage>();
+  #input = new AsyncQueue<SDKUserMessage>();
   readonly #pending = new Map<string, (r: PermissionResult) => void>();
   /**
    * What each parked request originally asked for.
@@ -196,17 +231,56 @@ class ClaudeSession implements AgentSession {
   readonly #guard: { re: RegExp; source: string }[];
   /** tool_use id -> name, so a result can be labelled with the tool that ran. */
   readonly #toolNames = new Map<string, string>();
-  readonly #query: Query;
+  readonly #spec: AgentSpec;
+  readonly #logger: PluginHostApi['logger'];
+  readonly #spawnFor: SpawnFor;
+  /**
+   * Every text asked for but not yet witnessed by a live session.
+   *
+   * A reopened attempt is a brand new CLI process with no memory, so the task —
+   * and anything sent before the session id arrived — has to be asked again.
+   * Cleared on `init`, which is also the last moment a reopen is allowed, so it
+   * never grows past the start of a session.
+   */
+  #outbox: string[];
+  #output = new ProviderOutput();
+  #query: Query;
   #sessionId = '';
   #closed = false;
 
-  constructor(spec: AgentSpec, host: PluginHostApi) {
+  constructor(spec: AgentSpec, host: PluginHostApi, spawnFor?: SpawnFor) {
     this.id = spec.agentId;
+    this.#spec = spec;
+    this.#logger = host.logger;
     this.#guard = compilePatterns(spec.guard);
+    this.#outbox = [spec.task];
+    this.#spawnFor =
+      spawnFor ??
+      ((out) =>
+        spawnClaude(out, (data) =>
+          host.logger.debug('claude stderr', { data: data.slice(0, STDERR_LOG_CHARS) }),
+        ));
 
-    this.#input.push(this.#userMessage(spec.task));
+    this.#loadInput();
+    // The first query is opened here rather than inside `#run`, so a provider
+    // that cannot be spawned at all still rejects `start()`. The core fails the
+    // agent either way, but only one of the two routes avoids claiming the agent
+    // reached RUNNING before it did.
+    this.#query = this.#openQuery();
 
-    this.#query = query({
+    void this.#run();
+  }
+
+  /** A fresh input stream carrying everything the next process still has to hear. */
+  #loadInput(): void {
+    this.#input.close();
+    this.#input = new AsyncQueue<SDKUserMessage>();
+    for (const text of this.#outbox) this.#input.push(this.#userMessage(text));
+  }
+
+  #openQuery(): Query {
+    const spec = this.#spec;
+    return query({
       prompt: this.#input,
       options: {
         cwd: spec.cwd,
@@ -232,16 +306,16 @@ class ClaudeSession implements AgentSession {
         ...(spec.outputSchema === undefined
           ? {}
           : { outputFormat: { type: 'json_schema', schema: spec.outputSchema } }),
-        ...buildToolOptions(spec, host.logger),
+        ...buildToolOptions(spec, this.#logger),
         hooks: {
           PreToolUse: [{ hooks: [async (input) => this.#preToolUse(input)] }],
         },
         canUseTool: async (toolName, input) => this.#canUseTool(toolName, input),
-        stderr: (data: string) => host.logger.debug('claude stderr', { data: data.slice(0, 500) }),
+        // No `stderr` here: it is read only inside the SDK's own spawn, which
+        // `spawnClaudeCodeProcess` replaces. stderr is wired in `spawnClaude`.
+        spawnClaudeCodeProcess: this.#spawnFor(this.#output),
       },
     });
-
-    void this.#pump();
   }
 
   #userMessage(text: string): SDKUserMessage {
@@ -325,25 +399,116 @@ class ClaudeSession implements AgentSession {
     return decision;
   }
 
-  async #pump(): Promise<void> {
-    try {
-      for await (const msg of this.#query as AsyncIterable<SDKMessage>) {
-        this.#onMessage(msg);
+  /**
+   * One session, across as many CLI processes as it takes to get started.
+   *
+   * The loop body is a whole session; everything after the first pass exists
+   * because starting one is the point where the provider can fail on nothing at
+   * all. The events queue outlives an attempt on purpose — a reopen the core can
+   * see is a reopen the core has to have a state for, and there is none.
+   */
+  async #run(): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      const output = this.#output;
+      const query = this.#query;
+      try {
+        for await (const msg of query as AsyncIterable<SDKMessage>) {
+          this.#onMessage(msg);
+        }
+        // No `done` here. Every turn already emits one from its `result` message,
+        // and in streaming input mode this loop only ends when the session does —
+        // so a `done` here would either be a duplicate the core counts as a second
+        // completed turn, or a claim that a turn finished when the SDK actually
+        // went away mid-turn. Ending the stream is the honest report; the core
+        // reads that as the session dying and says so.
+        break;
+      } catch (err) {
+        const retrying = this.#canReopen(err, output, attempt);
+        if (isUnreadableOutput(err, output.sawPlainStdout)) {
+          this.#reportUnreadable(err, output, attempt, retrying);
+        }
+        if (retrying && this.#reopen()) continue;
+        this.events.push({ kind: 'error', message: this.#describe(err, output, attempt) });
+        break;
       }
-      // No `done` here. Every turn already emits one from its `result` message,
-      // and in streaming input mode this loop only ends when the session does —
-      // so a `done` here would either be a duplicate the core counts as a second
-      // completed turn, or a claim that a turn finished when the SDK actually
-      // went away mid-turn. Ending the stream is the honest report; the core
-      // reads that as the session dying and says so.
-    } catch (err) {
-      this.events.push({
-        kind: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      this.events.close();
     }
+    this.events.close();
+  }
+
+  #canReopen(err: unknown, output: ProviderOutput, attempt: number): boolean {
+    return (
+      attempt <= MAX_START_RETRIES &&
+      !this.#closed &&
+      // The session id is what the core made durable, so it is also the line
+      // past which a different CLI process would make the log wrong.
+      this.#sessionId === '' &&
+      // A permission promise belongs to the session that returned it; nobody
+      // could answer one held by a process that is already gone.
+      this.#pending.size === 0 &&
+      isUnreadableOutput(err, output.sawPlainStdout)
+    );
+  }
+
+  /**
+   * Start over against a new CLI process. False when even that failed, which is
+   * the point at which the original failure is the one worth reporting.
+   */
+  #reopen(): boolean {
+    this.#output = new ProviderOutput();
+    this.#loadInput();
+    try {
+      this.#query = this.#openQuery();
+      return true;
+    } catch (err) {
+      this.#logger.error('could not reopen the claude session', {
+        agentId: this.id,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  }
+
+  /**
+   * The raw output goes to the daemon log rather than the event log.
+   *
+   * `pied logs` is a person asking why one agent died; the event log is replayed
+   * forever, dumped by `pied events` and served to the browser. Provider stdout
+   * has no business in the second one at that length — and the `AgentEvent` union
+   * in `@pied/plugin-api` has nowhere to put it anyway: `error` carries a
+   * `message` and nothing else, and widening it there is a breaking change to the
+   * one package every third-party plugin compiles against.
+   */
+  #reportUnreadable(
+    err: unknown,
+    output: ProviderOutput,
+    attempt: number,
+    retrying: boolean,
+  ): void {
+    this.#logger.error('claude wrote stdout the stream-json parser could not read', {
+      agentId: this.id,
+      attempt,
+      retrying,
+      reason: err instanceof Error ? err.message : String(err),
+      ...(this.#sessionId === '' ? {} : { providerSessionId: this.#sessionId }),
+      ...output.diagnostic(),
+    });
+  }
+
+  #describe(err: unknown, output: ProviderOutput, attempt: number): string {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (!isUnreadableOutput(err, output.sawPlainStdout)) return reason;
+
+    const headline = output.headline;
+    return (
+      `the claude CLI wrote something on stdout that is not stream-json, so the session could ` +
+      `not be read (${reason})` +
+      (headline === '' ? '' : `. It said: ${headline}`) +
+      // Only said when a reopen was actually spent. A failure past the session id
+      // gets one attempt by design, and "gave up after 1 attempt" would read as a
+      // budget running out rather than as a rule.
+      (attempt === 1 ? '' : `. Gave up after ${attempt} attempts`) +
+      '. The full output is in `pied logs`.'
+    );
   }
 
   #onMessage(msg: SDKMessage): void {
@@ -360,6 +525,10 @@ class ClaudeSession implements AgentSession {
             providerSessionId: msg.session_id,
             ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
           });
+          // This session id is now the durable one, so no later attempt may
+          // replace it — and nothing needs replaying into an attempt that can no
+          // longer happen.
+          this.#outbox = [];
         }
         break;
 
@@ -433,6 +602,9 @@ class ClaudeSession implements AgentSession {
 
   async send(text: string): Promise<void> {
     if (this.#closed) throw new Error('session is closed');
+    // Recorded until the session id arrives, because until then the process this
+    // was written to may still be replaced by one that never heard it.
+    if (this.#sessionId === '') this.#outbox.push(text);
     this.#input.push(this.#userMessage(text));
   }
 
@@ -459,6 +631,7 @@ class ClaudeSession implements AgentSession {
     }
     this.#pending.clear();
     this.#asks.clear();
+    this.#outbox = [];
     this.#input.close();
     this.events.close();
   }

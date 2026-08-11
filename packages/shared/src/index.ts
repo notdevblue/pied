@@ -3,6 +3,7 @@ export {
   AGENT_STATES,
   ALLOWED_TRANSITIONS,
   PARKABLE,
+  STALE_ABLE,
   STATE_LOOK,
   TERMINAL_STATES,
   canTransition,
@@ -23,9 +24,11 @@ export type {
   CommandPolicy,
   CommandResults,
   CommandType,
+  InterruptedAgent,
   OriginGateConfig,
   PendingApproval,
   PlanSnapshot,
+  StaleBasis,
   StatusSnapshot,
 } from './commands.js';
 export {
@@ -36,7 +39,7 @@ export {
 } from './commands.js';
 
 export type { LineCategory, RenderedLine } from './render.js';
-export { agentLabel, clip, renderEvent, short } from './render.js';
+export { agentLabel, clip, renderEvent, renderStaleBasis, short } from './render.js';
 
 export type {
   Author,

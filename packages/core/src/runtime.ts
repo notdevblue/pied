@@ -26,6 +26,16 @@ export interface Runtime {
   readonly config: PiedConfig;
   readonly configWarnings: readonly string[];
   readonly logger: Logger;
+  /**
+   * How whatever owns this process makes `daemon.stop` mean something.
+   *
+   * Late-bound for the same reason the registry's engine reference is: the bus is
+   * assembled here and the daemon that can be stopped does not exist yet. An
+   * entry point that registers nothing — `pied mcp`, a test — leaves the command
+   * refusing rather than silently doing nothing, which is the difference between
+   * a surface that cannot stop this process and one that claims it did.
+   */
+  onStopRequest(handler: () => void): void;
   dispose(): Promise<void>;
 }
 
@@ -76,7 +86,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
   engineRef = engine;
   await engine.init();
 
-  const bus = new CommandBus(engine, config);
+  let stopHandler: (() => void) | undefined;
+  const bus = new CommandBus(engine, config, { findStopHandler: () => stopHandler });
 
   return {
     projectDir: opts.projectDir,
@@ -87,6 +98,9 @@ export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
     config,
     configWarnings: warnings,
     logger,
+    onStopRequest(handler) {
+      stopHandler = handler;
+    },
     async dispose() {
       await engine.shutdown();
       log.close();

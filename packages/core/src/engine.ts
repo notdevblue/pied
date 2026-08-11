@@ -17,11 +17,12 @@ import {
   TERMINAL_STATES,
   type AgentState,
   type DomainEvent,
+  type InterruptedAgent,
   type Origin,
   type StatusSnapshot,
   type TaskSpec,
 } from '@pied/shared';
-import type { PiedConfig } from './config.js';
+import { staleConfigKeys, type PiedConfig } from './config.js';
 import type { EventLog } from './eventlog.js';
 import type { PluginRegistry } from './plugins/registry.js';
 import {
@@ -42,6 +43,7 @@ import { runDoctor } from './doctor/index.js';
 import {
   PLAN_SCHEMA,
   parsePlan,
+  parseTaskSpecs,
   toTaskSpecs,
   type ProposedPlan,
 } from './orchestrator/plan-schema.js';
@@ -151,6 +153,33 @@ function timeout(ms: number): Promise<typeof TIMED_OUT> {
   });
 }
 
+/**
+ * Why a rebase was refused, and what to do instead.
+ *
+ * Three refusals used to share one sentence — "only meaningful while an agent
+ * still means to publish" — and it was false for two of them: a RUNNING agent
+ * still means to publish, and so does a parked one. Both are in `STALE_ABLE` and
+ * both record a moved base. A refusal that misstates its own reason is worse than
+ * a terse one, because the alternative it implies is the wrong alternative.
+ */
+function rebaseRefusal(state: AgentState): { readonly why: string; readonly hint?: string } {
+  if (state === 'PARKED') {
+    return {
+      why: 'it was stopped on purpose, and moving a tree nobody is watching goes behind that decision',
+      hint: 'Resume it first — `pied resume`.',
+    };
+  }
+  if (state === 'RUNNING' || state === 'BLOCKED_ON_USER' || state === 'REVALIDATING') {
+    return {
+      why: 'its turn is in flight, and a sync must not move a tree a live session is writing',
+      hint:
+        'Nothing is owed: the turn ends in its own validation, and what it is behind rides on the ' +
+        'approval card it ends at — `pied rebase` works from there.',
+    };
+  }
+  return { why: 'a rebase is only meaningful while an agent still means to publish' };
+}
+
 export class EngineError extends Error {
   readonly code: string;
   readonly hint?: string;
@@ -203,6 +232,21 @@ export class Engine {
    */
   readonly #attempts = new Map<string, number>();
 
+  /**
+   * Agents this process is doing work for with no session to show it.
+   *
+   * In memory, and that is the whole point. The states involved — PROVISIONING
+   * while `workspace.setup` runs, PUBLISHING while the core pushes — are durable,
+   * and PUBLISHING has no ORPHANED edge and is not in `#recoverAgents`'s
+   * `revivable`, so a process killed mid-push leaves it set for good. Reading the
+   * state would then make `stopPlan` refuse for ever over a push that ended when
+   * the process holding it did, and the `config.stale` fix that names `pied stop`
+   * would be a command that can never succeed — the non-terminating loop the
+   * doctor fix contract exists to prevent. Same rule as `#sessions`: what is
+   * happening now is a fact about this process, not about the log.
+   */
+  readonly #midFlight = new Set<string>();
+
   constructor(opts: EngineOptions) {
     this.#opts = opts;
     this.#log = opts.eventLog;
@@ -245,6 +289,11 @@ export class Engine {
     // would orphan the orchestrator on every restart, so the next thing the user
     // typed would open a new session with none of the conversation in it — the
     // exact behaviour this state exists to end.
+    //
+    // NEEDS_REBASE is absent and is recovered below instead. Putting it here would
+    // not have worked: `#reattach` does not transition on success, so the agent
+    // would come back with a live session and still be resting in NEEDS_REBASE
+    // owing the same sync.
     const revivable: AgentState[] = [
       'RUNNING',
       'BLOCKED_ON_USER',
@@ -259,6 +308,39 @@ export class Engine {
         'daemon restarted; provider cannot resume',
         'the daemon restarted before this was decided',
       );
+    }
+
+    // A sync the last process did not live to finish.
+    //
+    // NEEDS_REBASE is durable and means one thing: the core owes this tree a
+    // `syncLatest`. Nothing else retried it, and nothing surfaced it either — the
+    // state has no ORPHANED edge, deliberately, because at that point nothing is
+    // waiting on a session and the move is the core's own git call. So an agent
+    // killed between the transition and the sync stayed there for good, and
+    // `pied rebase <agentId>` accepting the state was a way out that only works if
+    // a person notices. Durability is worth writing down only where something
+    // recovers it, which is the same debt `#reattach` pays for a queued message.
+    //
+    // Not awaited: `syncLatest` fetches from a remote and `init()` awaits this, so
+    // a slow or unreachable remote would hold up the daemon's whole start. A sync
+    // that fails inside `#rebase` lands in BLOCKED_ON_USER, which is out of
+    // NEEDS_REBASE, so no restart repeats it.
+    //
+    // Caught rather than `void`ed, because `#rebase` reaches `#workspaceFor` before
+    // its own try/catch and that re-acquires the worktree — the one thing most
+    // likely to be missing or moved at exactly this moment (`worktree add -B`
+    // against a branch already checked out at an old root). An unhandled rejection
+    // while the daemon is coming up would take the start down over one agent.
+    for (const agent of this.#world.agents.values()) {
+      if (agent.state !== 'NEEDS_REBASE') continue;
+      const agentId = agent.agentId;
+      this.#logger.info('finishing a sync the last process was interrupted in', { agentId });
+      void this.#rebase(agentId).catch((err: unknown) => {
+        this.#logger.warn('could not finish an interrupted sync', {
+          agentId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      });
     }
   }
 
@@ -417,14 +499,54 @@ export class Engine {
 
   // ------------------------------------------------------------------- plans
 
+  /**
+   * A plan is only worth recording where its tasks could eventually be given
+   * workspaces.
+   *
+   * `#startWorkerSession` refuses without a VCS, but it runs inside
+   * fire-and-forget `#startAgent` — so a plan proposed in a directory no plugin
+   * claims was accepted, approved, and only then failed, one agent at a time,
+   * after the ids had been handed out. Run in a scratch folder it was worse than
+   * that: the plan was recorded against *that* directory, so `pied reject-plan
+   * <id>` back in the repository answered `no plan`. The warning existed and went
+   * to the daemon's stderr, which is not somewhere a CLI user reads.
+   */
+  #requireClaimedProject(): void {
+    if (this.#vcs) return;
+    throw new EngineError(
+      'vcs.missing',
+      `no vcs plugin claimed ${this.#opts.projectDir}, so nothing here could be given a workspace to work in`,
+      'Is this a git repository, and is it the one you meant? `pied doctor` names the plugins that were asked and where they were looked for.',
+    );
+  }
+
   proposePlan(tasks: readonly TaskSpec[], origin: Origin, note?: string): { planId: string } {
+    this.#requireClaimedProject();
     if (tasks.length === 0) throw new EngineError('plan.empty', 'a plan needs at least one task');
+    // Checked here rather than in whichever surface asked, because every surface
+    // hands over what it was given: the CLI cast a `JSON.parse` to `TaskSpec[]`,
+    // the MCP tool declares `tasks` as an array and nothing about what is in one,
+    // and both `{}` and `{"tasks":[{}]}` came back "proposed". A plan id for work
+    // that can never run is the same failure `parsePlan` refuses on the
+    // orchestrator's side, and it deserves the same answer on this one.
+    let checked: readonly TaskSpec[];
+    try {
+      checked = parseTaskSpecs(tasks);
+    } catch (err) {
+      throw new EngineError(
+        'plan.malformed',
+        err instanceof Error ? err.message : String(err),
+        'Run `pied schema task` for the shape one task has to have.',
+      );
+    }
     const planId = this.#newId();
     this.#emit({
       type: 'plan.proposed',
       planId,
       origin,
-      tasks,
+      // The normalised specs, so nothing a caller sent that a task has no field
+      // for is what a replay rebuilds an agent from.
+      tasks: checked,
       ...(note === undefined ? {} : { note }),
     });
     return { planId };
@@ -492,6 +614,7 @@ export class Engine {
     model?: string,
     fresh?: boolean,
   ): Promise<{ agentId: string }> {
+    this.#requireClaimedProject();
     const providerId =
       this.#opts.config.defaultProvider ?? this.#registry.providerIds()[0] ?? 'claude';
     const adapter = this.#registry.provider(providerId);
@@ -739,6 +862,9 @@ export class Engine {
     const agent = this.#world.agents.get(agentId);
     if (!agent) return;
 
+    // Provisioning can run for minutes and has no session yet, so this is the only
+    // record that a stop would land in the middle of it.
+    this.#midFlight.add(agentId);
     try {
       this.#transition(agentId, 'PROVISIONING');
 
@@ -766,6 +892,10 @@ export class Engine {
       } catch {
         // already terminal
       }
+    } finally {
+      // By here it is either in `#sessions` or terminal, and either way it is no
+      // longer this method's business.
+      this.#midFlight.delete(agentId);
     }
   }
 
@@ -1693,49 +1823,114 @@ export class Engine {
 
     this.#emit({ type: 'publish.approved', agentId, origin });
     this.#transition(agentId, 'PUBLISHING');
+    // The push is the core's own, so nothing else records that it is happening.
+    // Removed in the `finally` below rather than at each exit, because the rebase
+    // branch returns from the middle.
+    this.#midFlight.add(agentId);
+    try {
+      const result = await this.#vcs.provider.publish(ws);
+      this.#emit({
+        type: 'publish.completed',
+        agentId,
+        ok: result.ok,
+        ...(result.ref === undefined ? {} : { ref: result.ref }),
+        detail: result.detail,
+      });
 
-    const result = await this.#vcs.provider.publish(ws);
-    this.#emit({
-      type: 'publish.completed',
-      agentId,
-      ok: result.ok,
-      ...(result.ref === undefined ? {} : { ref: result.ref }),
-      detail: result.detail,
-    });
+      if (!result.ok) {
+        // The usual cause is that someone else landed first. Route through the
+        // rebase path rather than failing outright.
+        this.#safeTransition(agentId, 'NEEDS_REBASE', result.detail);
+        void this.#rebase(agentId);
+        return { ok: false, detail: result.detail };
+      }
 
-    if (!result.ok) {
-      // The usual cause is that someone else landed first. Route through the
-      // rebase path rather than failing outright.
-      this.#safeTransition(agentId, 'NEEDS_REBASE', result.detail);
-      void this.#rebase(agentId);
-      return { ok: false, detail: result.detail };
+      this.#transition(agentId, 'PUBLISHED');
+      await this.#vcs.provider.release(ws, 'published');
+      this.#emit({ type: 'workspace.released', agentId, workspaceId: ws.id, reason: 'published' });
+      this.#workspaces.delete(agentId);
+      await this.#closeSession(agentId);
+
+      void this.#registry.notifyPublished({
+        agentId,
+        taskId: agent.spec.taskId,
+        ...(result.ref === undefined ? {} : { ref: result.ref }),
+        changedFiles: [...agent.changedFiles],
+        at: new Date().toISOString(),
+      });
+
+      // Anyone touching the same files is now stale.
+      for (const stale of findStaleAgents(
+        agentId,
+        agent.changedFiles,
+        this.#world.agents.values(),
+      )) {
+        this.#safeTransition(
+          stale.agentId,
+          'NEEDS_REBASE',
+          `overlaps published change in ${stale.files.join(', ')}`,
+        );
+        void this.#rebase(stale.agentId);
+      }
+
+      return {
+        ok: true,
+        ...(result.ref === undefined ? {} : { ref: result.ref }),
+        detail: result.detail,
+      };
+    } finally {
+      this.#midFlight.delete(agentId);
     }
+  }
 
-    this.#transition(agentId, 'PUBLISHED');
-    await this.#vcs.provider.release(ws, 'published');
-    this.#emit({ type: 'workspace.released', agentId, workspaceId: ws.id, reason: 'published' });
-    this.#workspaces.delete(agentId);
-    await this.#closeSession(agentId);
-
-    void this.#registry.notifyPublished({
-      agentId,
-      taskId: agent.spec.taskId,
-      ...(result.ref === undefined ? {} : { ref: result.ref }),
-      changedFiles: [...agent.changedFiles],
-      at: new Date().toISOString(),
-    });
-
-    // Anyone touching the same files is now stale.
-    for (const stale of findStaleAgents(agentId, agent.changedFiles, this.#world.agents.values())) {
-      this.#safeTransition(
-        stale.agentId,
-        'NEEDS_REBASE',
-        `overlaps published change in ${stale.files.join(', ')}`,
+  /**
+   * Put one agent's workspace on the current base and have its check run again.
+   *
+   * The core does this by itself for the agents `findStaleAgents` names — the ones
+   * that touched a file the publish landed. That test is a proxy for staleness and
+   * it misses coupling that has no file in common, so this is also callable: what
+   * a person can see and the core cannot is that two changes are about the same
+   * thing. `staleBasis` on the approval gate is what makes it worth calling.
+   *
+   * Routed through NEEDS_REBASE exactly as the automatic path is, so an agent
+   * waiting on approval stops looking approvable while its tree is moving.
+   */
+  async rebase(agentId: string): Promise<{ ok: boolean; detail: string }> {
+    const agent = this.#world.agents.get(agentId);
+    if (!agent) throw new EngineError('agent.unknown', `no agent ${agentId}`);
+    if (this.#midFlight.has(agentId) || agent.state === 'PUBLISHING') {
+      throw new EngineError(
+        'publish.inFlight',
+        `${agentId} is being published right now; its tree must not move under the push`,
       );
-      void this.#rebase(stale.agentId);
     }
+    // One question, asked of the transition table rather than of a second list:
+    // can this agent legally reach NEEDS_REBASE. Everything `#rebase` does starts
+    // from there, so an agent that cannot get into it is one whose tree would be
+    // moved outside anything the state machine is tracking — which is what used to
+    // happen, silently, for four of the six `STALE_ABLE` states.
+    //
+    // Plus NEEDS_REBASE itself, the state a person most obviously asks this from:
+    // a daemon killed between that transition and the sync leaves an agent resting
+    // there, and `#recoverAgents` now resumes the sync but a person may still want
+    // to ask again after a failure.
+    //
+    // PARKED and the live-session states are both refused, for one reason: nothing
+    // may move a tree that something else is writing, or that was stopped on
+    // purpose.
+    if (!canTransition(agent.state, 'NEEDS_REBASE') && agent.state !== 'NEEDS_REBASE') {
+      const refusal = rebaseRefusal(agent.state);
+      throw new EngineError(
+        'agent.notRebasable',
+        `${agentId} is ${agent.state}; ${refusal.why}`,
+        refusal.hint,
+      );
+    }
+    const ws = await this.#workspaceFor(agentId);
+    if (!ws) throw new EngineError('workspace.missing', `agent ${agentId} has no workspace`);
 
-    return { ok: true, ...(result.ref === undefined ? {} : { ref: result.ref }), detail: result.detail };
+    this.#safeTransition(agentId, 'NEEDS_REBASE', 'rebase requested');
+    return this.#rebase(agentId);
   }
 
   /**
@@ -1743,21 +1938,35 @@ export class Engine {
    *
    * Re-running the validation command is the point: a merge that applies cleanly
    * still proves nothing about whether the change works against the new tree.
+   *
+   * `ok` is about the sync alone — whether the tree reached the base. The verdict
+   * arrives later, as the agent's next turn ends, and the two are not the same
+   * answer: the no-session branch below reaches the base and proves nothing.
    */
-  async #rebase(agentId: string): Promise<void> {
+  async #rebase(agentId: string): Promise<{ ok: boolean; detail: string }> {
     const ws = await this.#workspaceFor(agentId);
     const agent = this.#world.agents.get(agentId);
-    if (!ws || !agent || !this.#vcs) return;
+    if (!ws || !agent || !this.#vcs) {
+      return { ok: false, detail: `agent ${agentId} has no workspace to sync` };
+    }
 
     try {
       const { conflicts } = await this.#vcs.provider.syncLatest(ws);
+      // Written down either way: the tree was touched, and until now that left no
+      // trace at all between NEEDS_REBASE and REVALIDATING.
+      this.#emit({
+        type: 'workspace.synced',
+        agentId,
+        workspaceId: ws.id,
+        ...(conflicts.length === 0 ? {} : { conflicts: [...conflicts] }),
+      });
       if (conflicts.length > 0) {
         this.#safeTransition(
           agentId,
           'BLOCKED_ON_USER',
           `unresolved conflicts: ${conflicts.join(', ')}`,
         );
-        return;
+        return { ok: false, detail: `unresolved conflicts: ${conflicts.join(', ')}` };
       }
       this.#safeTransition(agentId, 'REVALIDATING');
 
@@ -1765,7 +1974,7 @@ export class Engine {
       if (!session) {
         // No live session to re-validate with; surface it rather than pretending.
         this.#safeTransition(agentId, 'READY_FOR_REVIEW', 'rebased but not re-validated');
-        return;
+        return { ok: true, detail: 'synced, but there is no live session to re-validate it' };
       }
       const cmd = agent.spec.validateCommand;
       await session.send(
@@ -1773,12 +1982,16 @@ export class Engine {
           ? `Your workspace was rebased onto newly published changes. Re-run \`${cmd}\` and report whether it still passes. Fix anything that broke.`
           : `Your workspace was rebased onto newly published changes. Re-check that your change still holds and report.`,
       );
+      return {
+        ok: true,
+        detail: cmd
+          ? `synced; ${cmd} runs again as this turn ends`
+          : 'synced; the agent is re-checking its change',
+      };
     } catch (err) {
-      this.#safeTransition(
-        agentId,
-        'BLOCKED_ON_USER',
-        `sync failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      const detail = `sync failed: ${err instanceof Error ? err.message : String(err)}`;
+      this.#safeTransition(agentId, 'BLOCKED_ON_USER', detail);
+      return { ok: false, detail };
     }
   }
 
@@ -1826,11 +2039,19 @@ export class Engine {
   }
 
   async doctor(): Promise<DoctorReport> {
+    // Asked here rather than passed in: inside a live process the snapshot in
+    // `#opts.config` *is* the answer to "what is running", and the file is the side
+    // that may have moved. No port and no start time — this process knows neither
+    // which port the daemon around it bound nor whether there is one at all
+    // (`pied mcp` is an engine with no daemon), and the check reads correctly
+    // without them.
+    const stale = staleConfigKeys(this.#opts.config, this.#opts.projectDir);
     return runDoctor({
       registry: this.#registry,
       config: this.#opts.config,
       projectDir: this.#opts.projectDir,
       vcsDetected: this.#vcs?.id,
+      ...(stale === undefined ? {} : { live: { staleConfigKeys: stale } }),
       ...(this.#opts.pluginDirs ? { searchPaths: this.#opts.pluginDirs } : {}),
     });
   }
@@ -1914,6 +2135,41 @@ export class Engine {
 
   agentRecord(agentId: string): AgentRecord | undefined {
     return this.#world.agents.get(agentId);
+  }
+
+  /**
+   * What stopping this process would cut short, refusing when that is a decision.
+   *
+   * Answered here rather than in whichever surface asked, because only this object
+   * knows what is happening in it: `#sessions` is what a stop actually closes and
+   * `#midFlight` is what it interrupts, and both are memory rather than states read
+   * off the log — a PUBLISHING an earlier process died holding would otherwise make
+   * this refuse for ever. Work is never at
+   * risk: invariant 3 holds through a restart, every workspace lease survives, and
+   * `#recoverAgents` re-attaches whatever the provider can resume. What is lost is
+   * the turn each session was in, which is the user's tokens, so `force` is where
+   * that choice is recorded rather than assumed.
+   *
+   * Refusing by default is also what keeps this usable as a `doctor` fix: on the
+   * cold setup it exists for there is nothing running and it simply works, and on
+   * a busy machine it stops loudly instead of spending five agents' turns inside
+   * an unattended loop.
+   */
+  stopPlan(force: boolean): readonly InterruptedAgent[] {
+    const interrupted: InterruptedAgent[] = [];
+    for (const agent of this.#world.agents.values()) {
+      const live = this.#sessions.has(agent.agentId) || this.#midFlight.has(agent.agentId);
+      if (!live) continue;
+      interrupted.push({ agentId: agent.agentId, title: agent.spec.title, state: agent.state });
+    }
+    if (force || interrupted.length === 0) return interrupted;
+    throw new EngineError(
+      'daemon.busy',
+      `stopping would cut short ${interrupted.length} agent(s): ${interrupted
+        .map((a) => `${a.agentId} (${a.state})`)
+        .join(', ')}`,
+      'Each loses the turn it is in; their workspaces survive either way. Stop anyway with `pied stop --force`.',
+    );
   }
 
   async shutdown(): Promise<void> {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { findStaleAgents, intersects } from '../src/publish/overlap.js';
 import type { AgentRecord } from '../src/projection.js';
-import type { AgentState, TaskSpec } from '@pied/shared';
+import { AGENT_STATES, canTransition, type AgentState, type TaskSpec } from '@pied/shared';
 
 const SPEC: TaskSpec = { taskId: 't', title: 't', instruction: 'i', provider: 'fake' };
 
@@ -62,5 +62,41 @@ describe('overlap detection', () => {
       agent('a2', 'AWAITING_APPROVAL', ['src/a.ts']),
     ]);
     expect(stale.map((s) => s.agentId)).toEqual(['a2']);
+  });
+
+  /**
+   * The invariant, and the reason it is written as a sweep.
+   *
+   * `#safeTransition` tolerates an illegal transition by skipping it, and
+   * `approvePublish` then calls `#rebase` regardless — so every agent named here
+   * whose state cannot legally reach NEEDS_REBASE had its tree rewritten with
+   * nothing in the log saying so. Four of the six `STALE_ABLE` states were in that
+   * position, which is why one state's test would not have caught it: the defect
+   * is a disagreement between two lists, so the test has to be over the lists.
+   */
+  it('never names an agent the state machine would refuse to move', () => {
+    const everyone = AGENT_STATES.map((state, i) => agent(`a${i}`, state, ['src/a.ts']));
+    const stale = findStaleAgents('nobody', ['src/a.ts'], everyone);
+
+    for (const s of stale) {
+      const state = everyone.find((a) => a.agentId === s.agentId)!.state;
+      expect(canTransition(state, 'NEEDS_REBASE'), `${state} cannot reach NEEDS_REBASE`).toBe(true);
+    }
+    // Otherwise this passes by finding nothing, which is how a net like this
+    // quietly stops being one.
+    expect(stale.length).toBeGreaterThan(0);
+  });
+
+  it('leaves an agent whose session is mid-turn alone', () => {
+    // RUNNING, BLOCKED_ON_USER and REVALIDATING all still mean to publish, so the
+    // projection records the moved base against them — but a sync under a live
+    // session is a rebase mid-edit, and the turn ends in its own validation
+    // anyway. What they are behind reaches a person on the approval card.
+    const stale = findStaleAgents('a1', ['src/a.ts'], [
+      agent('a2', 'RUNNING', ['src/a.ts']),
+      agent('a3', 'BLOCKED_ON_USER', ['src/a.ts']),
+      agent('a4', 'REVALIDATING', ['src/a.ts']),
+    ]);
+    expect(stale).toEqual([]);
   });
 });

@@ -91,6 +91,7 @@ export default function App() {
     approvePlan: (planId) => run(() => execute({ type: 'plan.approve', planId })),
     rejectPlan: (planId) => run(() => execute({ type: 'plan.reject', planId })),
     approvePublish: (agentId) => run(() => execute({ type: 'publish.approve', agentId })),
+    rebase: (agentId) => run(() => execute({ type: 'agent.rebase', agentId })),
     discard: (agentId) => run(() => execute({ type: 'agent.discard', agentId })),
     resolveApproval: (approvalId, decision) =>
       run(() => execute({ type: 'approval.resolve', approvalId, decision })),

@@ -57,6 +57,18 @@ describe('command surface policy', () => {
     }
   });
 
+  it('does not let an external AI stop the process everything else runs in', () => {
+    // Closed for the reason `agent.park` is, at a larger size: a stop ends every
+    // live session at once and each loses the turn it was in. Not a `humanGate` —
+    // invariant 3 keeps every lease and a restart re-attaches what it can — so the
+    // thing that has to be pinned instead is that there is no opt-in row either,
+    // because the surface that would opt in is the one it is closed to.
+    expect(isOriginAllowed('daemon.stop', 'mcp', {})).toBe(false);
+    expect(isOriginAllowed('daemon.stop', 'mcp', { mcpAllowDirectDispatch: true })).toBe(false);
+    expect(COMMAND_POLICY['daemon.stop'].configGated).toBeUndefined();
+    expect(isOriginAllowed('daemon.stop', 'cli', {})).toBe(true);
+  });
+
   it('lets web and cli reach every command', () => {
     const web = new Set(commandTypesFor('web'));
     const cli = new Set(commandTypesFor('cli'));

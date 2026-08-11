@@ -33,10 +33,38 @@ the edge of what it can honestly do rather than fake its way past it.
 
 **On overlap.** Tasks in the same plan collide on `package.json` and
 `tsconfig.json` — every new package registers there. That is the expected path,
-not a problem to design around: whichever publishes first puts the others in
-`NEEDS_REBASE`, they sync, re-run their `validateCommand`, and come back for
-approval. `expectedFiles` in each task names those two files on purpose, so the
-overlap is visible before anything is dispatched rather than at merge time.
+not a problem to design around: whichever publishes first puts **the others that
+touched one of the same files** in `NEEDS_REBASE`, they sync, re-run their
+`validateCommand`, and come back for approval. `expectedFiles` in each task names
+those two files on purpose, so the overlap is visible before anything is
+dispatched rather than at merge time.
+
+The emphasis is the correction. This used to read as "the others", and the
+implementation has always been the narrower thing — `findStaleAgents` compares
+changed-file lists. The two come apart where it matters. Measured on a real
+fan-out of five: one agent removed a fallback from a function, another was
+rewritten to depend on that fallback, in a different file. No path in common, so
+nobody was marked stale, both passed their own `validateCommand` on their own
+base, and both reached approval reading "verified".
+
+Widening the trigger to "every unpublished agent" was considered and refused.
+Validations are serialised, so a fan-out of five would spend 4+3+2+1 whole test
+suites per approval round — and on the one case anybody has actually observed it
+would not have helped: the five patches were applied to one tree and the combined
+build passed. Under `vcs-git` it is worse than unhelpful, because a publish pushes
+`pied/<task>` and `syncLatest` rebases onto the base branch, so those runs would
+be spent syncing onto a base that did not move. A certain cost against a benefit
+nothing demonstrates.
+
+So the boundary is drawn where `doctor` draws its own: the machine stops at what
+it can honestly check, and says the rest out loud. The core still rebases the
+file-overlap set by itself. Every other unpublished agent carries
+`staleBasis` — what landed after its last passing check — which the approval
+surface prints under the verdict, because "the build passes" and "the build passes
+against what is published" are different claims and only a person reading two
+diffs can close the gap. `pied rebase <agentId>` spends the sync and the
+validation run for one agent, where somebody suspects coupling, rather than
+spending all of them on every publish.
 
 **On `--validate`.** Every task carries `npm run typecheck && npm test`. The
 core runs it in the workspace when the turn ends, and nothing reaches
@@ -168,6 +196,26 @@ Small, real, and each one found by using the thing rather than reading it.
   charged to an agent as a build failure is worse than a gap in what the gate
   covers. The gap is real: nothing now runs that test automatically, and it is
   the only thing that has ever caught a TUI defect.
+- **A rebase after a publish brings in nothing, under git.** `publish` pushes
+  `pied/<task>`; `syncLatest` rebases onto the base branch, which does not move
+  until a person merges the request. So the whole `NEEDS_REBASE -> REVALIDATING`
+  loop is calibrated for `vcs-p4`, where publishing is submitting and the depot
+  really does move — and nothing said so until now. Pinned by a test rather than
+  described, in `engine.integration.test.ts`: after a publish and a rebase, the
+  published file is still absent from the other agent's tree. Closing it means
+  `syncLatest` reporting whether the base advanced, which is a
+  `WorkspaceProvider` change and so breaking for every plugin; until then a
+  cleared `staleBasis` means "checked after the last sync", never "checked
+  against what was published".
+- **A restart leaves `NEEDS_REBASE` resting, and nothing retries the sync.**
+  `#recoverAgents`'s revivable list does not include it, so a daemon killed
+  between the transition and `syncLatest` returning leaves an agent there with no
+  session, unrevived and unorphaned. `pied rebase <agentId>` is the way out, and
+  it accepts that state for exactly this reason.
+- **`RUNNING -> NEEDS_REBASE` is not in `ALLOWED_TRANSITIONS`**, so a running
+  agent named by `findStaleAgents` never shows that state: `#safeTransition`
+  logs the refusal at debug and `#rebase` proceeds anyway, landing it in
+  `REVALIDATING`. The rebase happens, the reason for it is not on screen.
 - **Merged `pied/*` branches accumulate**, locally and on the remote. There is no
   `pied prune`.
 - **An `ORPHANED` agent cannot be handed to a fresh agent.** The workspace keeps

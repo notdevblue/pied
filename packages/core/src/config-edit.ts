@@ -257,6 +257,53 @@ export function configSet(
   return { path, value, file };
 }
 
+/**
+ * Which layer actually names a setting.
+ *
+ * Presence in a layer, deliberately not a diff against the layer below. A project
+ * file that sets `plugins.gitlab.*` to the values they would have had anyway is
+ * indistinguishable from a file that never mentions them, and that is exactly the
+ * misreading this answers: a config batch a running daemon never saw looked
+ * applied, because the behaviour it produced was the default's. `configKeyDiff`
+ * is the tempting reuse here and would report that case as `default`.
+ *
+ * `unknown` when a layer exists and could not be parsed. Every setting it holds
+ * has fallen through to the layer below, so naming one would be a guess —
+ * `loadConfig` reports that as a warning and `staleConfigKeys` answers
+ * `undefined` for the same reason. Provenance that was not established must not
+ * be reported as established.
+ */
+export type ConfigOrigin = 'default' | 'machine' | 'project' | 'unknown';
+
+export function configOrigins(
+  projectDir: string,
+  paths: readonly string[],
+): Map<string, ConfigOrigin> {
+  const out = new Map<string, ConfigOrigin>();
+  if (loadConfig(projectDir).malformed) {
+    for (const path of paths) out.set(path, 'unknown');
+    return out;
+  }
+  const project = readRawConfig(configFile(projectDir));
+  const machine = readRawConfig(machineConfigFile());
+  for (const path of paths) {
+    out.set(path, named(project, path) ? 'project' : named(machine, path) ? 'machine' : 'default');
+  }
+  return out;
+}
+
+/** Does this raw layer mention the dotted path at all, whatever its value is. */
+function named(root: Record<string, unknown>, path: string): boolean {
+  const segments = path.split('.');
+  let cursor: unknown = root;
+  for (const segment of segments.slice(0, -1)) {
+    if (typeof cursor !== 'object' || cursor === null || Array.isArray(cursor)) return false;
+    cursor = (cursor as Record<string, unknown>)[segment];
+  }
+  if (typeof cursor !== 'object' || cursor === null || Array.isArray(cursor)) return false;
+  return segments[segments.length - 1]! in cursor;
+}
+
 export interface ConfigView {
   readonly file: string;
   readonly exists: boolean;

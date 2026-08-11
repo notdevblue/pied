@@ -3,6 +3,7 @@ import type {
   AgentSnapshot,
   PendingApproval,
   PlanSnapshot,
+  StaleBasis,
   StatusSnapshot,
 } from './commands.js';
 import { agentLabel, clip, short } from './render.js';
@@ -100,6 +101,14 @@ export interface PublishEntry {
    * ever tried" should not look the same at that moment.
    */
   readonly validation?: { readonly ok: boolean; readonly command: string };
+  /**
+   * What landed after that check ran, when anything did.
+   *
+   * Next to the verdict rather than anywhere else, because it is a qualifier on
+   * the verdict: a check that passed on a tree missing another agent's published
+   * change has not been told the thing the reader is about to bet on.
+   */
+  readonly staleBasis?: StaleBasis;
   /** What a second reader flagged. Advisory — it never gates the card. */
   readonly findings: readonly string[];
 }
@@ -314,6 +323,7 @@ function gatesForAgent(a: AgentSnapshot): Gate[] {
       title: agentLabel(a.spec),
       files: a.changedFiles,
       ...(a.validation === undefined ? {} : { validation: a.validation }),
+      ...(a.staleBasis === undefined ? {} : { staleBasis: a.staleBasis }),
       findings: (a.review?.findings ?? []).map((f) => (f.file ? `${f.file}: ${f.detail}` : f.detail)),
     });
   }

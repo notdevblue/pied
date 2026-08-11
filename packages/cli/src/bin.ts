@@ -7,20 +7,28 @@ import { parseArgs } from 'node:util';
 import {
   ConfigEditError,
   Daemon,
+  PlanParseError,
+  SCHEMA_NAMES,
+  askDaemonConfig,
   configFields,
   configGet,
+  configOrigins,
   configSet,
   createRuntime,
   daemonLogFile,
   findProject,
+  findProjectVcs,
   forgetProject,
   listProjects,
   loadConfig,
+  parsePlanFile,
   resolvePort,
   runStandaloneDoctor,
   scaffold,
   schemaFor,
   validateAndLoad,
+  type ConfigView,
+  type PlanFile,
   type SchemaName,
 } from '@pied/core';
 import type { PluginKind } from '@pied/plugin-api';
@@ -28,7 +36,19 @@ import type { TaskSpec } from '@pied/shared';
 import { DEFAULT_PORT } from '@pied/shared';
 import { CliError, DaemonClient } from './client.js';
 import { defaultInstallDir, install, uninstall } from './install.js';
-import { emitError, emitJson, emitLine, renderDoctor, renderStatus } from './output.js';
+import {
+  activeAgents,
+  emitError,
+  emitJson,
+  emitLine,
+  emitNote,
+  eventsForAgent,
+  renderConfigOrigin,
+  renderDoctor,
+  renderNotInEffect,
+  renderStatus,
+  renderStopped,
+} from './output.js';
 
 const HELP = `pied — agent orchestrator
 
@@ -37,7 +57,7 @@ const HELP = `pied — agent orchestrator
 
 setup
   pied doctor [--json]            diagnose; every problem carries the next command to run
-  pied schema <name>              config | events | protocol | plugin
+  pied schema <name>              config | events | protocol | plugin | task
   pied config list                every setting, with its type
   pied config get [path]          effective config, or one value
   pied config set <path> <value>  e.g. pied config set defaultProvider claude
@@ -55,19 +75,29 @@ setup
 
 running
   pied daemon [--port N]          run the daemon in the foreground
+  pied stop [--force]             stop this project's daemon; the next command starts
+                                  a new one, which is how a config edit takes effect.
+                                  Refuses while a session is live unless --force:
+                                  each one loses the turn it is in, though every
+                                  workspace survives and is re-attached or ORPHANED
   pied mcp                        run the MCP server on stdio (for AI clients)
   pied tui                        the dashboard, in this terminal
   pied open                       start the daemon if needed and open the browser
-  pied events [--since N] [--json]  dump the event log and exit
+  pied events [--since N] [--agent ID] [--json]
+                                  dump the event log and exit
   pied attach [--since N]         stream the event log as JSONL (runs until killed)
-  pied status [--json]            agents, plans, pending questions
+  pied status [--all] [--json]    agents, plans, pending questions; published,
+                                  completed and discarded agents are hidden unless
+                                  --all, and the count of them is printed
   pied logs [--lines N]           the background daemon's own log
 
 work
   pied plan "<request>"           let the orchestrator split it into a plan you approve
   pied dispatch --task "..."      start one agent directly, skipping the plan
         [--title T] [--provider P] [--model M] [--validate CMD]
-  pied propose --file plan.json   propose a multi-task plan for approval
+  pied propose --file plan.json   propose a multi-task plan for approval; the file is
+                                  an array of tasks (or {tasks, note}) and is checked
+                                  before anything is proposed — \`pied schema task\`
   pied approve-plan <planId>      approve a proposal and dispatch its agents
   pied reject-plan <planId> ["<why>"]
   pied answer <agentId> <requestId> "<text>"
@@ -76,6 +106,9 @@ work
   pied diff   <agentId> [file]
   pied approve <agentId>          approve the publish (push/submit)
   pied validate <agentId>         run its validate command again
+  pied rebase <agentId>           sync it onto what has been published since and run
+                                  that check again — for coupling no file overlap
+                                  shows, which is the only kind the core cannot see
   pied park   <agentId>           stop it and keep the workspace; resume later
   pied resume <agentId>           pick a parked agent back up
   pied discard <agentId>
@@ -84,6 +117,17 @@ work
 exit codes
   0 ok   1 error   2 usage   3 doctor found failures
 `;
+
+/**
+ * How long the daemon waits between answering `daemon.stop` and closing.
+ *
+ * The reply travels over the socket the stop terminates, and `ws.send` only
+ * queues into it — so without a gap the caller can be handed a closed connection
+ * instead of the answer it asked for. `DaemonClient` settles a pending request on
+ * close for the same reason, from the other end; between them a `pied stop`
+ * cannot hang, which matters most in the unattended loop this command exists for.
+ */
+const STOP_GRACE_MS = 250;
 
 /** Commands that never open a socket, and so never need a port of their own. */
 const DAEMON_FREE = new Set([
@@ -97,6 +141,39 @@ const DAEMON_FREE = new Set([
   'uninstall',
   'mcp',
 ]);
+
+/**
+ * Commands that reach a daemon only when one is already there.
+ *
+ * `stop` is the whole set, and it cannot join `DAEMON_FREE` — it does open a
+ * socket. What it must not do is *reserve* a port: starting a daemon in order to
+ * kill it would register a directory nobody works in, which is the registry
+ * litter the daemon-free rule exists to prevent, arrived at from the other side.
+ * Finding nothing is also an answer rather than an error here.
+ */
+const NEVER_STARTS = new Set(['stop']);
+
+/**
+ * Commands that create work, and so need a directory a workspace can come from.
+ *
+ * Checked before a port is resolved, because reserving one *is* how a directory
+ * becomes a project: a single `pied propose` in a scratch folder registered it,
+ * took port 4519, wrote an event log into it and recorded a plan there — and back
+ * in the repository `pied reject-plan <id>` answered `no plan`. The engine refuses
+ * the same three now, which is what covers the browser and MCP; this is what stops
+ * the litter, since by the time the daemon can answer it has already been started.
+ *
+ * Deliberately only these three. Read-only and diagnostic commands (`doctor`,
+ * `status`, `config`, `schema`, `logs`, `project`, `plugin`, `events`, `attach`,
+ * `stop`) have to work anywhere — `doctor` is the command this error points at, and
+ * refusing it would take away the tool you diagnose the refusal with. Commands
+ * that act on something already created (`approve`, `discard`, `answer`, `diff`,
+ * `park`, `resume`, `vcs setup`, …) are left alone too: they can only name work in
+ * a project that already exists, and blocking them would strand it in a directory
+ * whose plugin stopped claiming it — a moved `plugins.git.worktreeRoot` is a case
+ * `vcs-git`'s own `probe()` reports as a warning rather than a failure.
+ */
+const CREATES_WORK = new Set(['plan', 'propose', 'dispatch']);
 
 function webDir(): string | undefined {
   const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist');
@@ -164,6 +241,11 @@ async function main(argv: string[]): Promise<number> {
       provider: { type: 'string' },
       model: { type: 'string' },
       fresh: { type: 'boolean', default: false },
+      // Declared rather than left to `strict: false`, which tolerates an unknown
+      // flag by ignoring it — a switch that reads as accepted and does nothing.
+      force: { type: 'boolean', default: false },
+      all: { type: 'boolean', default: false },
+      agent: { type: 'string' },
       validate: { type: 'string' },
       file: { type: 'string' },
       since: { type: 'string' },
@@ -186,7 +268,7 @@ async function main(argv: string[]): Promise<number> {
 
   const projectDir = process.cwd();
   const asJson = values['json'] === true;
-  const { config } = loadConfig(projectDir);
+  const { config, path: projectConfigFile, machinePath } = loadConfig(projectDir);
   // The registry, not the config default, decides where this project answers.
   // Every project used to default to 4517, so the second one on a machine could
   // only be reached by hand-editing its config — and a surface watching several
@@ -201,18 +283,30 @@ async function main(argv: string[]): Promise<number> {
   // has no opinion about where it was run; reserving 4517 for whatever folder
   // you happened to be in is how a registry fills up with places you have never
   // worked. Reading is always safe.
-  const port = DAEMON_FREE.has(cmd)
-    ? (explicitPort ?? findProject(projectDir)?.port ?? config.port)
-    : resolvePort(projectDir, explicitPort);
+  // Before the port, which is the thing that would register this directory.
+  if (CREATES_WORK.has(cmd) && (await findProjectVcs(projectDir)) === undefined) {
+    throw new CliError({
+      code: 'vcs.missing',
+      message: `no vcs plugin claims ${projectDir}, so nothing dispatched here could be given a workspace`,
+      hint: 'Run this from inside the repository you want the work done in. `pied doctor` names the plugins that were asked and where they were looked for.',
+    });
+  }
+
+  const port =
+    DAEMON_FREE.has(cmd) || NEVER_STARTS.has(cmd)
+      ? (explicitPort ?? findProject(projectDir)?.port ?? config.port)
+      : resolvePort(projectDir, explicitPort);
 
   // --- commands that never need a daemon -----------------------------------
 
   if (cmd === 'schema') {
     const name = positionals[1] as SchemaName | undefined;
-    const valid: SchemaName[] = ['config', 'events', 'protocol', 'plugin'];
-    if (!name || !valid.includes(name)) {
+    // From core rather than a copy here: a name this rejects and `schemaFor`
+    // handles is a schema nobody can print, and the help pointed at exactly that
+    // kind of gap already.
+    if (!name || !SCHEMA_NAMES.includes(name)) {
       throw new CliError(
-        { code: 'usage', message: `schema name must be one of ${valid.join(' | ')}` },
+        { code: 'usage', message: `schema name must be one of ${SCHEMA_NAMES.join(' | ')}` },
         2,
       );
     }
@@ -222,8 +316,11 @@ async function main(argv: string[]): Promise<number> {
 
   if (cmd === 'config') {
     // Daemon-free on purpose: `pied doctor` names this as a fix command, and
-    // doctor itself runs before anything is up.
+    // doctor itself runs before anything is up. Asking a daemon that is *already*
+    // there does not change that — nothing is started, and a cold clone gets the
+    // same silence it always did.
     const action = positionals[1];
+    const files = { project: projectConfigFile, machine: machinePath };
     if (action === 'set') {
       const key = requireArg(positionals[2], 'setting');
       const value = requireArg(positionals[3], 'value');
@@ -233,13 +330,63 @@ async function main(argv: string[]): Promise<number> {
         value,
         values['machine'] === true ? 'machine' : 'project',
       );
-      if (asJson) emitJson(result);
-      else emitLine(`${result.path} = ${JSON.stringify(result.value)}  (${result.file})`);
+      // Writing the file and changing what Pied does were the same sentence until
+      // a daemon started outliving an edit. It holds the snapshot it booted with,
+      // so reporting only the write is how five workspaces were provisioned with
+      // no `workspace.setup` while both `config set` and `config get` agreed it
+      // was set. Asked after the write, so the answer is about this key.
+      const live = await askDaemonConfig(projectDir, config.port);
+      // This key, not "anything is stale": something else being out of date says
+      // nothing about the setting the user just wrote, and claiming otherwise
+      // would be the same overreach in the opposite direction.
+      const stale = live !== undefined && live.staleConfigKeys.includes(result.path);
+      if (asJson) {
+        emitJson({
+          ...result,
+          // Omitted entirely when nothing answered — a caller must not be able to
+          // read silence as "in effect".
+          ...(live === undefined
+            ? {}
+            : {
+                live: {
+                  inEffect: !stale,
+                  ...(live.port === undefined ? {} : { port: live.port }),
+                  ...(live.startedAt === undefined ? {} : { startedAt: live.startedAt }),
+                },
+              }),
+        });
+      } else {
+        emitLine(`${result.path} = ${JSON.stringify(result.value)}  (${result.file})`);
+      }
+      if (stale) emitNote(renderNotInEffect([result.path], live!));
       return 0;
     }
     if (action === 'get' || action === undefined) {
-      const result = configGet(projectDir, positionals[2]);
+      const key = positionals[2];
+      const result = configGet(projectDir, key);
+      const live = await askDaemonConfig(projectDir, config.port);
+      if (key === undefined) {
+        const origins = configOrigins(projectDir, [...configFields(projectDir).keys()]);
+        // Additive: `file`, `exists`, `effective` and `warnings` are untouched, so
+        // a caller reading those cannot tell this changed.
+        emitJson({
+          ...(result as ConfigView),
+          origins: Object.fromEntries(origins),
+          ...(live === undefined ? {} : { live: { staleKeys: live.staleConfigKeys } }),
+        });
+        if (live !== undefined && live.staleConfigKeys.length > 0) {
+          emitNote(renderNotInEffect(live.staleConfigKeys, live));
+        }
+        return 0;
+      }
+      // A single setting answers with the bare value and has to keep doing so, so
+      // the provenance goes to stderr rather than into a wrapper object that would
+      // break every caller reading the value it asked for.
       emitJson(result);
+      emitNote(renderConfigOrigin(key, configOrigins(projectDir, [key]).get(key)!, files));
+      if (live !== undefined && live.staleConfigKeys.includes(key)) {
+        emitNote(renderNotInEffect([key], live));
+      }
       return 0;
     }
     if (action === 'list') {
@@ -436,6 +583,12 @@ async function main(argv: string[]): Promise<number> {
     };
     process.on('SIGINT', () => void shutdown());
     process.on('SIGTERM', () => void shutdown());
+    // `pied stop` answers over this socket and `Daemon.stop` terminates it, so the
+    // two are ordered by nothing but the delay. Scheduled rather than awaited: the
+    // reply has not been written yet when the bus calls this.
+    runtime.onStopRequest(() => {
+      setTimeout(() => void shutdown(), STOP_GRACE_MS);
+    });
     await new Promise<never>(() => {}); // run until signalled
   }
 
@@ -515,9 +668,19 @@ async function main(argv: string[]): Promise<number> {
   const client = new DaemonClient({
     port,
     projectDir,
-    autoStart: values['no-start'] !== true,
+    autoStart: values['no-start'] !== true && !NEVER_STARTS.has(cmd),
   });
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (err) {
+    // A `pied stop` that finds nothing has already got what it asked for, and an
+    // unattended loop must not have to tell that apart from a failure. Every other
+    // command genuinely needs the daemon it could not reach.
+    if (cmd !== 'stop' || !(err instanceof CliError) || err.code !== 'daemon.down') throw err;
+    if (asJson) emitJson({ ok: true, stopped: false, interrupted: [] });
+    else emitLine('nothing to stop: no daemon is running for this project');
+    return 0;
+  }
 
   try {
     switch (cmd) {
@@ -533,8 +696,18 @@ async function main(argv: string[]): Promise<number> {
         // that wants to read history and move on must not have to kill a pipe.
         const since = values['since'] ? Number.parseInt(String(values['since']), 10) : 0;
         const { events } = await client.execute({ type: 'query.events', sinceSeq: since });
-        if (asJson) emitJson(events);
-        else for (const e of events) emitLine(JSON.stringify(e));
+        const only = values['agent'];
+        // Composes with --since rather than replacing it: the two answer different
+        // halves of "what has this agent done lately".
+        const shown =
+          typeof only === 'string' ? eventsForAgent(events, only) : events;
+        if (asJson) emitJson(shown);
+        else for (const e of shown) emitLine(JSON.stringify(e));
+        // On stderr, so the dump stays a clean stream of JSONL either way. Without
+        // it a mistyped id is indistinguishable from an agent that did nothing.
+        if (typeof only === 'string' && shown.length === 0) {
+          emitNote(`no events name agent ${only} (${events.length} event(s) searched)`);
+        }
         return 0;
       }
 
@@ -547,8 +720,28 @@ async function main(argv: string[]): Promise<number> {
 
       case 'status': {
         const snapshot = await client.execute({ type: 'query.status' });
-        if (asJson) emitJson(snapshot);
-        else emitLine(renderStatus(snapshot));
+        // Filtered in both forms, not only the human one: the complaint this
+        // answers was a script having to strip discarded agents out of the JSON
+        // while five real ones were being watched. The shape is untouched and
+        // `hiddenAgents` is additive, so a caller reading `agents[].state` sees no
+        // difference, and `--all` is the old payload exactly.
+        const shown = values['all'] === true ? snapshot.agents : activeAgents(snapshot.agents);
+        const hidden = snapshot.agents.length - shown.length;
+        if (asJson) emitJson({ ...snapshot, agents: shown, hiddenAgents: hidden });
+        else emitLine(renderStatus({ ...snapshot, agents: shown }, hidden));
+        return 0;
+      }
+
+      case 'stop': {
+        const result = await client.execute({
+          type: 'daemon.stop',
+          ...(values['force'] === true ? { force: true } : {}),
+        });
+        // `stopped` rather than only `interrupted`: an empty list is the answer
+        // both when there was nothing running and when a daemon with no live
+        // agents was stopped, and a script has to be able to tell those apart.
+        if (asJson) emitJson({ ok: true, stopped: true, interrupted: result.interrupted });
+        else emitLine(renderStopped(result.interrupted, port));
         return 0;
       }
 
@@ -606,13 +799,22 @@ async function main(argv: string[]): Promise<number> {
         const file = values['file'];
         if (typeof file !== 'string') {
           throw new CliError(
-            { code: 'usage', message: '--file <plan.json> is required', hint: 'Run `pied schema protocol` to see the task shape.' },
+            {
+              code: 'usage',
+              message: '--file <plan.json> is required',
+              // `pied schema protocol` was the old hint and has no task shape in
+              // it, so following it cost a command and answered nothing.
+              hint: 'Run `pied schema task` to see the shape of one task.',
+            },
             2,
           );
         }
-        const { readFileSync } = await import('node:fs');
-        const tasks = JSON.parse(readFileSync(file, 'utf8')) as TaskSpec[];
-        const result = await client.execute({ type: 'plan.propose', tasks });
+        const plan = readPlanFile(file);
+        const result = await client.execute({
+          type: 'plan.propose',
+          tasks: plan.tasks,
+          ...(plan.note === undefined ? {} : { note: plan.note }),
+        });
         if (asJson) emitJson(result);
         else emitLine(`proposed ${result.planId} — approve with: pied approve-plan ${result.planId}`);
         return 0;
@@ -706,6 +908,14 @@ async function main(argv: string[]): Promise<number> {
         return r.ok ? 0 : 1;
       }
 
+      case 'rebase': {
+        const agentId = requireArg(positionals[1], 'agentId');
+        const r = await client.execute({ type: 'agent.rebase', agentId });
+        if (asJson) emitJson(r);
+        else emitLine(r.detail);
+        return r.ok ? 0 : 1;
+      }
+
       case 'park': {
         const agentId = requireArg(positionals[1], 'agentId');
         await client.execute({ type: 'agent.park', agentId });
@@ -765,6 +975,56 @@ async function main(argv: string[]): Promise<number> {
     }
   } finally {
     client.close();
+  }
+}
+
+/**
+ * Read a hand-written plan, and refuse it here rather than at approval time.
+ *
+ * `JSON.parse` used to be the whole of this, cast to `TaskSpec[]` — so `{}` and
+ * `{"tasks":[{}]}` both came back "proposed", with a plan id for work that could
+ * never run. The parsing lives in core because `plan.propose` is reachable from
+ * three surfaces and only one of them is this one; what belongs here is turning
+ * its complaint into the `{code, message, hint}` every command answers with, and
+ * saying which file it was about.
+ */
+function readPlanFile(file: string): PlanFile {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (err) {
+    throw new CliError(
+      {
+        code: 'plan.unreadable',
+        message: `cannot read ${resolve(file)}: ${err instanceof Error ? err.message : String(err)}`,
+      },
+      2,
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw new CliError(
+      {
+        code: 'plan.notJson',
+        message: `${resolve(file)} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      },
+      2,
+    );
+  }
+  try {
+    return parsePlanFile(raw);
+  } catch (err) {
+    if (!(err instanceof PlanParseError)) throw err;
+    throw new CliError(
+      {
+        code: 'plan.malformed',
+        message: `${resolve(file)}: ${err.message}`,
+        hint: 'Run `pied schema task` for the shape one task has to have.',
+      },
+      2,
+    );
   }
 }
 

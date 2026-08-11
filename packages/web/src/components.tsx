@@ -18,6 +18,7 @@ import {
   agentSummary,
   authorLabel,
   renderEvent,
+  renderStaleBasis,
 } from '@pied/shared';
 
 export type PluginRow = CommandResults['plugin.list']['plugins'][number];
@@ -46,6 +47,8 @@ export interface Decisions {
   approvePlan: (planId: string) => void;
   rejectPlan: (planId: string) => void;
   approvePublish: (agentId: string) => void;
+  /** Sync onto what has landed since and run the check again. Not a decision — a cost. */
+  rebase: (agentId: string) => void;
   discard: (agentId: string) => void;
   resolveApproval: (approvalId: string, decision: 'approve' | 'deny') => void;
   showDiff: (agentId: string) => void;
@@ -251,6 +254,9 @@ export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
                 ? `verified — ${gate.validation.command} passed`
                 : `DID NOT PASS — ${gate.validation.command}`}
           </p>
+          {/* Which tree that verdict was true on. Directly under it, because it is a
+              qualifier on it and not a separate finding. */}
+          {gate.staleBasis && <p className="verdict unknown">{renderStaleBasis(gate.staleBasis)}</p>}
           {gate.findings.length > 0 && (
             <ul className="lines bad">
               {gate.findings.map((f, i) => (
@@ -269,6 +275,11 @@ export function GateCard({ gate, decide }: { gate: Gate; decide: Decisions }) {
           </p>
           <div className="row keys">
             <button onClick={() => decide.showDiff(gate.agentId)}>view diff</button>
+            {gate.staleBasis && (
+              <button className="plain" onClick={() => decide.rebase(gate.agentId)}>
+                sync and re-check
+              </button>
+            )}
             <button className="plain" onClick={() => decide.discard(gate.agentId)}>
               discard
             </button>
@@ -513,6 +524,10 @@ export function AgentsPanel({
                       ? `verified — ${agent.validation.command} passed`
                       : `DID NOT PASS — ${agent.validation.command}`}
                 </p>
+              )}
+
+              {agent.staleBasis && (
+                <p className="verdict unknown">{renderStaleBasis(agent.staleBasis)}</p>
               )}
 
               {agent.changedFiles.length > 0 && (

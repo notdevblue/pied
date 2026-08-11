@@ -44,12 +44,17 @@ class SlackReport {
       checks.push({
         id: 'ext.slack-report.token',
         status: 'warn',
-        detail: 'SLACK_BOT_TOKEN is not set; Slack reports are inactive',
-        fix: {
-          command: 'pied config set --machine secrets.SLACK_BOT_TOKEN <token>',
-          automatable: false,
-          reason: "Setting a secret is the user's call.",
-        },
+        // No fix, because there is no command that does this. A secret is read
+        // from the environment of the process running Pied and from nowhere
+        // else, so `pied config set` has no path for one and the syntax for the
+        // rest belongs to whichever shell the user is in. The detail carries the
+        // whole answer instead — the same shape `project.stateIgnored` uses when
+        // it cannot embed a path safely.
+        detail:
+          'SLACK_BOT_TOKEN is not set, so Slack reports are inactive. A secret is read from the ' +
+          'environment of the process running Pied — there is no `pied config set` path for one — ' +
+          'so export it in the shell that starts `pied`. A process already running keeps the ' +
+          'environment it was started with, so set it first, then `pied stop`.',
       });
       return checks;
     }

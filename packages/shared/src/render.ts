@@ -1,3 +1,4 @@
+import type { StaleBasis } from './commands.js';
 import type { DomainEvent, StoredEvent, TaskSpec } from './events.js';
 
 /**
@@ -89,6 +90,10 @@ export function renderEvent(stored: StoredEvent<DomainEvent>): RenderedLine | nu
       return { category: e.ok ? 'state' : 'error', text: e.detail };
     case 'workspace.acquired':
       return { category: 'state', text: `workspace ${e.root}` };
+    case 'workspace.synced':
+      return e.conflicts && e.conflicts.length > 0
+        ? { category: 'error', text: `sync left conflicts: ${e.conflicts.join(', ')}` }
+        : { category: 'state', text: 'workspace synced onto the current base' };
     case 'agent.validated':
       // The core running the project's own check, not the agent reporting on
       // itself. Worth its own line for exactly that reason.
@@ -125,6 +130,34 @@ export function clip(s: string, max: number): string {
 export function short(input: unknown): string {
   const s = typeof input === 'string' ? input : JSON.stringify(input);
   return s.length > 120 ? `${s.slice(0, 117)}...` : s;
+}
+
+/**
+ * The qualifier on a verdict, in one sentence and in one place.
+ *
+ * Every surface draws it next to `validation`, so the wording is shared for the
+ * reason `renderEvent` is: the browser and the terminal are observers of one
+ * daemon, and a caveat that appears in one of them is a caveat the other reader
+ * never gets. Callers add their own remedy — the CLI names `pied rebase`, the
+ * cards put a button on it.
+ *
+ * Every clause here is about *order*, and never about what a tree contains. It
+ * cannot be: under `vcs-git` a publish is a branch a person still merges, so a
+ * sync onto the base afterwards brings in nothing, while under `vcs-p4` a submit
+ * really does move the base. "Your check ran before this landed" holds in both.
+ * "Your workspace has it" holds in one, and claiming it in the other would be the
+ * same false comfort this sentence exists to take away.
+ */
+export function renderStaleBasis(b: StaleBasis): string {
+  const n = b.publishedBy.length;
+  const which = b.publishedBy.join(', ');
+  const since =
+    b.synced === 0
+      ? 'no sync and no re-run since'
+      : b.synced === n
+        ? 'synced since, and nothing has been run on it after that'
+        : `the last sync came after ${b.synced} of them, and nothing has been run since`;
+  return `${n} publish(es) landed after that check ran (${which}); ${since}`;
 }
 
 /** The label a surface shows for an agent. `title` is allowed to be empty. */

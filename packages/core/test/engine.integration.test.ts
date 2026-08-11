@@ -196,6 +196,307 @@ describe('engine end to end', () => {
     expect(approvals).toHaveLength(1);
   });
 
+  /**
+   * The coupling no file overlap shows, and the limit of what a rebase can do
+   * about it under git.
+   *
+   * Two agents changed different files and were coupled through a function's
+   * contract: one dropped a fallback, the other was written to rely on it. Nothing
+   * intersected, so `findStaleAgents` returned nothing, both passed their own
+   * check, and both reached approval reading "verified". The first half of this
+   * test pins the fact that is now on the card instead.
+   *
+   * The second half pins a limit, not a behaviour anyone wants: `publish` pushes
+   * `pied/<task>` and `syncLatest` rebases onto the base branch, so under
+   * `vcs-git` the sync brings in none of the work it is a response to. The
+   * automatic overlap path has the same hole. What clears the caveat is a check
+   * that ran after a sync — never proof the published change was in the tree.
+   */
+  it('flags a base that moved with no file in common, and does not pretend the sync fixed it', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-settings' },
+      { kind: 'write', path: 'settings.txt', content: 'the fallback is gone\n' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const dropped = await rt.bus.execute(
+      {
+        type: 'agent.dispatch',
+        task: { ...TASK, taskId: 'settings', title: 'drop the fallback', validateCommand: 'exit 0' },
+      },
+      'cli',
+    );
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, dropped.agentId).state === 'AWAITING_APPROVAL',
+      'the first agent to await approval',
+    );
+
+    // A different file on purpose: this is the pair the cheap test cannot see.
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-importer' },
+      { kind: 'write', path: 'importer.txt', content: 'relies on the fallback\n' },
+      { kind: 'done' },
+    ]);
+    const relies = await rt.bus.execute(
+      {
+        type: 'agent.dispatch',
+        task: { ...TASK, taskId: 'importer', title: 'rely on the fallback', validateCommand: 'exit 0' },
+      },
+      'cli',
+    );
+    const both = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, relies.agentId).state === 'AWAITING_APPROVAL',
+      'the second agent to await approval',
+    );
+    expect(agentOf(both, relies.agentId).staleBasis).toBeUndefined();
+
+    const approved = await rt.bus.execute(
+      { type: 'publish.approve', agentId: dropped.agentId },
+      'cli',
+    );
+    expect(approved.ok, approved.detail).toBe(true);
+
+    const behind = await rt.engine.status();
+    const second = agentOf(behind, relies.agentId);
+    // Untouched by the core, because nothing intersected — and that is the case a
+    // person had to catch by reading two diffs.
+    expect(second.state).toBe('AWAITING_APPROVAL');
+    expect(second.validation).toEqual({ ok: true, command: 'exit 0' });
+    expect(second.staleBasis).toEqual({ publishedBy: [dropped.agentId], synced: 0 });
+
+    // And the one that landed cannot be sent round again — its lease is gone and
+    // the refusal says why rather than failing on a missing workspace.
+    await expect(
+      rt.bus.execute({ type: 'agent.rebase', agentId: dropped.agentId }, 'cli'),
+    ).rejects.toThrow(/still means to publish/);
+
+    const root = second.workspaceRoot!;
+    const result = await rt.bus.execute({ type: 'agent.rebase', agentId: relies.agentId }, 'cli');
+    expect(result.ok, result.detail).toBe(true);
+
+    const rechecked = await waitFor(
+      () => rt.engine.status(),
+      (s) =>
+        agentOf(s, relies.agentId).state === 'AWAITING_APPROVAL' &&
+        agentOf(s, relies.agentId).staleBasis === undefined,
+      'the rebased agent to come back with its check re-run',
+    );
+    expect(agentOf(rechecked, relies.agentId).validation).toEqual({ ok: true, command: 'exit 0' });
+    // The merge is in the log now. It left no trace at all before.
+    expect(rt.engine.events(0).filter((e) => e.event.type === 'workspace.synced')).toHaveLength(1);
+    // And the limit, side by side with the cleared caveat so neither can be read
+    // without the other: the published work is on `pied/settings`, the base branch
+    // never moved, and a sync onto it brought nothing in.
+    expect(existsSync(join(root, 'settings.txt'))).toBe(false);
+    expect(git(sandbox.origin, ['branch', '--list', 'pied/settings'])).toContain('pied/settings');
+  });
+
+  /**
+   * A tree with a live session on it is not rebased, and the refusal says so.
+   *
+   * `STALE_ABLE` and `ALLOWED_TRANSITIONS` disagreed: four of the six states on
+   * that list cannot reach NEEDS_REBASE, `#safeTransition` skipped the hop in
+   * silence, and `#rebase` synced anyway — a `git rebase` under a session that was
+   * mid-turn, followed by a message dropped into the middle of that turn. The
+   * transition table decides now, and the refusal has to be the kind a person can
+   * act on, because "no" with no alternative reads as a bug.
+   */
+  it('refuses to rebase an agent whose turn is in flight, and says what happens instead', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-mid-turn' },
+      { kind: 'write', path: 'half.txt', content: 'in progress\n' },
+      { kind: 'ask', question: 'Should I keep going?' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'BLOCKED_ON_USER',
+      'the agent to hold a live session',
+    );
+
+    // The reason has to be the real one: this agent *does* still mean to publish —
+    // it is in `STALE_ABLE` and it records a moved base. What stops the sync is the
+    // live session, and saying anything else points at the wrong remedy.
+    await expect(
+      rt.bus.execute({ type: 'agent.rebase', agentId }, 'cli'),
+    ).rejects.toThrow(/turn is in flight/);
+    // The alternative, not just the refusal: its own turn ends in its own check.
+    await expect(rt.bus.execute({ type: 'agent.rebase', agentId }, 'cli')).rejects.toMatchObject({
+      hint: expect.stringContaining('approval card'),
+    });
+
+    // And nothing moved: no sync was started behind the refusal.
+    expect(rt.engine.events(0).filter((e) => e.event.type === 'workspace.synced')).toHaveLength(0);
+    expect(
+      rt.engine
+        .events(0)
+        .filter((e) => e.event.type === 'agent.state' && (e.event as { to: string }).to === 'NEEDS_REBASE'),
+    ).toHaveLength(0);
+  });
+
+  /**
+   * `pied stop` exists because a daemon holds the configuration it booted with, and
+   * `doctor` could only answer that with prose telling a person to find a process
+   * and kill it. What it must not become is a command that ends five agents' turns
+   * inside an unattended loop, so the refusal is the feature and is pinned here.
+   */
+  it('refuses to stop while a session is live, and names what --force would cost', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-stop' },
+      { kind: 'ask', question: 'Should I keep going?' },
+      { kind: 'done' },
+    ]);
+
+    const rt = await boot();
+
+    // Nothing owns this process — a test, or `pied mcp`. Refusing is why the bus
+    // looks the handler up instead of assuming one: a stop that quietly did
+    // nothing would be the same false completion this command exists to end.
+    await expect(rt.bus.execute({ type: 'daemon.stop' }, 'cli')).rejects.toThrow(
+      /owns a stoppable process/,
+    );
+
+    let winddowns = 0;
+    rt.onStopRequest(() => {
+      winddowns += 1;
+    });
+
+    // Nothing running: the cold-setup case the doctor fix is automatable for.
+    expect((await rt.bus.execute({ type: 'daemon.stop' }, 'cli')).interrupted).toEqual([]);
+    expect(winddowns).toBe(1);
+
+    const { agentId } = await rt.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).state === 'BLOCKED_ON_USER',
+      'the agent to hold a live session',
+    );
+
+    await expect(rt.bus.execute({ type: 'daemon.stop' }, 'cli')).rejects.toThrow(/cut short/);
+    expect(winddowns, 'a refused stop must not have wound anything down').toBe(1);
+
+    const forced = await rt.bus.execute({ type: 'daemon.stop', force: true }, 'cli');
+    expect(forced.interrupted.map((a) => a.agentId)).toEqual([agentId]);
+    // Named rather than counted: "1 agent" says nothing about whose turn is about
+    // to be charged for this.
+    expect(forced.interrupted[0]!.title).toBe(TASK.title);
+    expect(winddowns).toBe(2);
+
+    // Closed to MCP by the policy, so it is refused even once the decision is made.
+    await expect(rt.bus.execute({ type: 'daemon.stop', force: true }, 'mcp')).rejects.toThrow(
+      /not available to the mcp surface/,
+    );
+  });
+
+  /**
+   * A refusal has to end when what caused it does.
+   *
+   * PUBLISHING is durable, is absent from `#recoverAgents`'s `revivable`, and has
+   * no ORPHANED edge — so a process killed mid-push leaves an agent sitting in it
+   * for good. Reading that state as "busy" would make `pied stop` refuse for ever
+   * over a push that ended when the process holding it did, and `doctor`'s
+   * `config.stale` fix names `pied stop` and is `automatable: true`: a command that
+   * can never succeed is the non-terminating loop the fix contract exists to
+   * prevent.
+   */
+  it('lets a stop through after a process died mid-publish', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-mid-publish' },
+      { kind: 'write', path: 'shipped.txt', content: 'done\n' },
+      { kind: 'done' },
+    ]);
+
+    const first = await boot();
+    const { agentId } = await first.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => first.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach approval',
+    );
+    // The transition a process writes before it pushes, and the last thing in the
+    // log if it never comes back.
+    first.log.append({
+      type: 'agent.state',
+      agentId,
+      from: 'AWAITING_APPROVAL',
+      to: 'PUBLISHING',
+    });
+    await first.dispose();
+    runtime = undefined;
+
+    const second = await boot();
+    expect(agentOf(await second.engine.status(), agentId).state).toBe('PUBLISHING');
+    second.onStopRequest(() => undefined);
+
+    // Nothing in *this* process is publishing, so there is nothing to cut short.
+    expect((await second.bus.execute({ type: 'daemon.stop' }, 'cli')).interrupted).toEqual([]);
+  });
+
+  /**
+   * A sync the process was killed in the middle of.
+   *
+   * NEEDS_REBASE is durable, was absent from `#recoverAgents`'s `revivable`, and
+   * has no ORPHANED edge — so a daemon killed between that transition and the
+   * `syncLatest` left the agent resting there for ever, with nothing retrying it
+   * and nothing surfacing it. `pied rebase <agentId>` accepting the state is a way
+   * out that only works if a person notices.
+   *
+   * Reviving a *session* was not the answer, and this is why: `#reattach` does not
+   * transition on success, so the agent would come back with a live session and
+   * still be owed the same sync. What was interrupted is a git call, so the
+   * recovery is the git call.
+   */
+  it('finishes a sync the last process was interrupted in', async () => {
+    process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'fake-mid-sync' },
+      { kind: 'write', path: 'needs-sync.txt', content: 'done\n' },
+      { kind: 'done' },
+    ]);
+
+    const first = await boot();
+    const { agentId } = await first.bus.execute({ type: 'agent.dispatch', task: TASK }, 'cli');
+    await waitFor(
+      () => first.engine.status(),
+      (s) => agentOf(s, agentId).state === 'AWAITING_APPROVAL',
+      'the agent to reach approval',
+    );
+    const worktree = agentOf(await first.engine.status(), agentId).workspaceRoot!;
+    // The transition a process writes before it syncs, and the last thing in the
+    // log if it never comes back.
+    first.log.append({
+      type: 'agent.state',
+      agentId,
+      from: 'AWAITING_APPROVAL',
+      to: 'NEEDS_REBASE',
+      reason: 'overlaps published change in needs-sync.txt',
+    });
+    await first.dispose();
+    runtime = undefined;
+
+    const second = await boot();
+    const after = await waitFor(
+      () => second.engine.status(),
+      (s) => agentOf(s, agentId).state !== 'NEEDS_REBASE',
+      'the restarted daemon to finish the sync it inherited',
+    );
+    // The fake provider cannot resume, so there is no session to re-validate with,
+    // and the state says which of the two happened rather than claiming a check ran.
+    expect(agentOf(after, agentId).state).toBe('READY_FOR_REVIEW');
+    expect(
+      second.engine.events(0).filter((e) => e.event.type === 'workspace.synced'),
+      'the inherited sync should have run exactly once',
+    ).toHaveLength(1);
+    // Unpublished work survives it: `syncLatest` checkpoints a dirty tree before it
+    // moves one.
+    expect(existsSync(join(worktree, 'needs-sync.txt'))).toBe(true);
+  });
+
   it('orphans an unresumable agent across a daemon restart and keeps its workspace', async () => {
     process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
       { kind: 'session', providerSessionId: 'fake-2' },

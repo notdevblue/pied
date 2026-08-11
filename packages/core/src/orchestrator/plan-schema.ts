@@ -111,6 +111,144 @@ export function parsePlan(raw: unknown): ProposedPlan {
   };
 }
 
+/**
+ * A plan somebody wrote by hand, which is a different document from the one a
+ * model answers with.
+ *
+ * `PLAN_SCHEMA` above is the orchestrator's output: `{tasks:[{title, instruction,
+ * …}]}`, with no `provider`, no `model` and no `taskId`, because the core fills
+ * those in (`toTaskSpecs`) — choosing a provider or a model is choosing what the
+ * work costs, and that is not a decision to take from a model's reply. A file
+ * handed to `pied propose --file` is the opposite: a person wrote it, so it names
+ * all four. The two shapes coexist on purpose and are not to be unified; what was
+ * wrong was that nothing said so and nothing checked either.
+ *
+ * The array is the canonical form (`plans/*.json` are all arrays). The object form
+ * exists because `plan.propose` carries a `note` that the CLI could otherwise
+ * never set, and because anyone who has read `PLAN_SCHEMA` will try it.
+ */
+export interface PlanFile {
+  readonly tasks: readonly TaskSpec[];
+  readonly note?: string;
+}
+
+export function parsePlanFile(raw: unknown): PlanFile {
+  if (Array.isArray(raw)) return { tasks: parseTaskSpecs(raw) };
+  if (typeof raw !== 'object' || raw === null) {
+    throw new PlanParseError(
+      'a plan file is an array of tasks, or an object with a "tasks" array',
+    );
+  }
+  const o = raw as Record<string, unknown>;
+  if (!Array.isArray(o['tasks'])) {
+    throw new PlanParseError(
+      Object.keys(o).length === 0
+        ? 'the file is an empty object; a plan file is an array of tasks, or an object with a "tasks" array'
+        : `no "tasks" array in the file (it has: ${Object.keys(o).join(', ')})`,
+    );
+  }
+  const note = o['note'];
+  if (note !== undefined && typeof note !== 'string') {
+    throw new PlanParseError('"note" is a string');
+  }
+  return {
+    tasks: parseTaskSpecs(o['tasks']),
+    ...(typeof note === 'string' && note.length > 0 ? { note } : {}),
+  };
+}
+
+/** Every field a task may carry. Anything else is a typo, and is refused as one. */
+const TASK_KEYS: readonly string[] = [
+  'taskId',
+  'title',
+  'instruction',
+  'provider',
+  'model',
+  'effort',
+  'validateCommand',
+  'expectedFiles',
+];
+
+const MAX_TASKS = 20;
+
+/**
+ * Turn whatever was handed over into tasks, or say why it is not a plan.
+ *
+ * `plan.propose` used to trust its argument: the CLI cast `JSON.parse` to
+ * `TaskSpec[]`, the MCP tool declares `tasks` as an array and nothing about what
+ * is in one, and both `{}` and `{"tasks":[{}]}` came back "proposed" — a plan id
+ * for work that could never run, discovered at approval time or not at all. It is
+ * the same rule `parsePlan` states from the other direction: telling someone five
+ * agents are coming when four are is worse than failing.
+ *
+ * `taskId` and `provider` are required rather than defaulted. A generated id is a
+ * new way to fail — `WorkspaceProvider.acquire` keys a worktree by it, so two
+ * tasks sharing one silently share a workspace, which is why duplicates are
+ * refused here too — and a defaulted provider would be Pied choosing what a
+ * hand-written plan costs to run.
+ */
+export function parseTaskSpecs(raw: unknown): TaskSpec[] {
+  if (!Array.isArray(raw)) throw new PlanParseError('"tasks" is an array of tasks');
+  if (raw.length === 0) throw new PlanParseError('the plan contains no tasks');
+  if (raw.length > MAX_TASKS) {
+    throw new PlanParseError(`a plan holds at most ${MAX_TASKS} tasks; this one has ${raw.length}`);
+  }
+
+  const seen = new Set<string>();
+  const tasks = raw.map((entry, i) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new PlanParseError(`task ${i} is not an object`);
+    }
+    const o = entry as Record<string, unknown>;
+    const where = typeof o['title'] === 'string' && o['title'].length > 0
+      ? `task ${i} ("${o['title']}")`
+      : `task ${i}`;
+
+    const unknown = Object.keys(o).filter((k) => !TASK_KEYS.includes(k));
+    if (unknown.length > 0) {
+      throw new PlanParseError(
+        `${where} has no such field: ${unknown.join(', ')} (a task takes ${TASK_KEYS.join(', ')})`,
+      );
+    }
+    for (const key of ['taskId', 'title', 'instruction', 'provider'] as const) {
+      if (typeof o[key] !== 'string' || (o[key] as string).length === 0) {
+        throw new PlanParseError(`${where} has no ${key}`);
+      }
+    }
+    for (const key of ['model', 'effort', 'validateCommand'] as const) {
+      if (o[key] !== undefined && (typeof o[key] !== 'string' || (o[key] as string).length === 0)) {
+        throw new PlanParseError(`${where}: ${key} is a non-empty string when present`);
+      }
+    }
+    const files = o['expectedFiles'];
+    if (files !== undefined && (!Array.isArray(files) || files.some((f) => typeof f !== 'string'))) {
+      throw new PlanParseError(`${where}: expectedFiles is an array of repo-relative paths`);
+    }
+
+    const taskId = o['taskId'] as string;
+    if (seen.has(taskId)) {
+      throw new PlanParseError(
+        `${where} reuses taskId "${taskId}"; a workspace is acquired by task id, so two tasks sharing one would share a worktree`,
+      );
+    }
+    seen.add(taskId);
+
+    return {
+      taskId,
+      title: o['title'] as string,
+      instruction: o['instruction'] as string,
+      provider: o['provider'] as string,
+      ...(o['model'] === undefined ? {} : { model: o['model'] as string }),
+      ...(o['effort'] === undefined ? {} : { effort: o['effort'] as string }),
+      ...(o['validateCommand'] === undefined
+        ? {}
+        : { validateCommand: o['validateCommand'] as string }),
+      ...(files === undefined ? {} : { expectedFiles: files as string[] }),
+    };
+  });
+  return tasks;
+}
+
 export function toTaskSpecs(
   plan: ProposedPlan,
   provider: string,

@@ -1,9 +1,7 @@
 import type { DoctorReport } from '@pied/plugin-api';
 import { loadConfig } from '../config.js';
-import { silentLogger } from '../logger.js';
-import { piedHome, pluginSearchDirs } from '../paths.js';
-import { loadPlugins } from '../plugins/loader.js';
-import { PluginRegistry } from '../plugins/registry.js';
+import { openProbeRegistry } from '../plugins/detect.js';
+import { askDaemonConfig } from './daemon.js';
 import { runDoctor } from './index.js';
 
 /**
@@ -20,30 +18,33 @@ export async function runStandaloneDoctor(
 ): Promise<DoctorReport> {
   const { config, warnings } = loadConfig(projectDir);
 
-  const registry = new PluginRegistry({
-    logger: silentLogger,
-    piedHome: piedHome(),
+  // Shared with the pre-flight a work command runs before it opens a socket: both
+  // have to answer "is this a project" without writing anything, and a second copy
+  // of that setup is where the two answers start disagreeing.
+  const { registry, searchPaths, dispose } = await openProbeRegistry(
     projectDir,
-    configFor: (id) => config.plugins[id] ?? {},
-    requestUserApproval: async () => false,
-    emit: () => {},
-  });
-
-  const searchPaths = pluginDirs ?? pluginSearchDirs(projectDir);
-  const { loaded, failed } = await loadPlugins(searchPaths);
-  await registry.init(loaded, failed);
+    config,
+    pluginDirs,
+  );
 
   const vcs = await registry.detectVcs(projectDir);
+
+  // The one thing this path cannot answer from disk: a daemon may already be
+  // running the configuration this just read, from before it was written. Asked
+  // over HTTP because that is the only way to know a daemon is up at all — and it
+  // stays daemon-free in the sense that matters, since nothing is started.
+  const live = await askDaemonConfig(projectDir, config.port);
 
   const report = await runDoctor({
     registry,
     config,
     projectDir,
     ...(vcs === undefined ? {} : { vcsDetected: vcs.id }),
+    ...(live === undefined ? {} : { live }),
     configWarnings: warnings,
     searchPaths,
   });
 
-  await registry.dispose();
+  await dispose();
   return report;
 }

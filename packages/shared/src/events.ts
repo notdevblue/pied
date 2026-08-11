@@ -214,6 +214,23 @@ export type DomainEvent =
       readonly findings: readonly { readonly detail: string; readonly file?: string }[];
     }
   | {
+      /**
+       * A stale workspace taken up to the current base.
+       *
+       * The sync mutates the tree and used to leave no trace at all: the log read
+       * NEEDS_REBASE -> REVALIDATING with nothing between them saying a merge had
+       * happened, what came in, or that it had failed. It is also the only place
+       * the fold can learn that a passing check is older than the tree it ran on —
+       * "the build passes" and "the build passes against what is published" are
+       * different claims, and only the second one is worth approving on.
+       */
+      readonly type: 'workspace.synced';
+      readonly agentId: string;
+      readonly workspaceId: string;
+      /** Non-empty when the merge left work for a person; the tree is not on the base. */
+      readonly conflicts?: readonly string[];
+    }
+  | {
       readonly type: 'workspace.released';
       readonly agentId: string;
       readonly workspaceId: string;

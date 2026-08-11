@@ -9,9 +9,15 @@ import { AGENT_STATES, COMMAND_POLICY, COMMAND_TYPES } from '@pied/shared';
  * schema cannot drift from what the bus actually enforces.
  */
 
-export type SchemaName = 'config' | 'events' | 'protocol' | 'plugin';
+export type SchemaName = 'config' | 'events' | 'protocol' | 'plugin' | 'task';
 
-export const SCHEMA_NAMES: readonly SchemaName[] = ['config', 'events', 'protocol', 'plugin'];
+export const SCHEMA_NAMES: readonly SchemaName[] = [
+  'config',
+  'events',
+  'protocol',
+  'plugin',
+  'task',
+];
 
 const CONFIG_SCHEMA = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -121,6 +127,94 @@ const CONFIG_SCHEMA = {
   },
 } as const;
 
+/**
+ * What `pied propose --file` takes, which the help used to say was in `protocol`.
+ *
+ * It was not, and there was nothing else either: working the shape out meant
+ * reading `plans/*.json` and the `TaskSpec` type in `shared/src/events.ts`. A hint
+ * pointing at a schema that does not describe the thing is worse than no hint,
+ * because it costs a command before it fails.
+ *
+ * Deliberately not the same document as `PLAN_SCHEMA` (the orchestrator's
+ * `outputSchema`). That one is a *model's* answer and carries no `taskId`,
+ * `provider` or `model`: the core fills those in, because choosing a provider or a
+ * model is choosing what the work costs and that is not a decision to take from a
+ * reply. This one is a *person's* complete plan, so it names all four. Two shapes,
+ * two authorities — the bug was that neither was written down.
+ */
+const TASK_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: 'https://pied.dev/schema/task.json',
+  title: 'pied propose --file',
+  description:
+    'A hand-written plan. Either an array of tasks, or {"tasks": [...], "note": "..."} when you want a note shown above them. Every task is complete: unlike the orchestrator\'s own plan schema it names its own taskId and provider, because a person is choosing them rather than a model. Approving the plan is a separate, human-gated step (`pied approve-plan`).',
+  oneOf: [
+    { type: 'array', minItems: 1, maxItems: 20, items: { $ref: '#/$defs/task' } },
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['tasks'],
+      properties: {
+        tasks: { type: 'array', minItems: 1, maxItems: 20, items: { $ref: '#/$defs/task' } },
+        note: {
+          type: 'string',
+          description: 'One or two sentences on how the work was split, shown above the tasks.',
+        },
+      },
+    },
+  ],
+  $defs: {
+    task: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['taskId', 'title', 'instruction', 'provider'],
+      properties: {
+        taskId: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'Unique within the plan. The workspace is acquired by it, so two tasks sharing one would share a worktree — Pied refuses that rather than letting it happen.',
+        },
+        title: { type: 'string', minLength: 1, description: 'Short label for the tab' },
+        instruction: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'The complete brief for one worker. It will not see the other tasks or the request that produced them, so repeat any context it needs.',
+        },
+        provider: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'Provider plugin id, e.g. "claude". Required rather than defaulted: `codex` carries guard: none, so which one runs a task you have not read is a decision worth writing down. See `pied plugin list`.',
+        },
+        model: {
+          type: 'string',
+          minLength: 1,
+          description: 'Overrides config defaultModel for this task only.',
+        },
+        effort: {
+          type: 'string',
+          minLength: 1,
+          description: 'low | medium | high | xhigh | max, for providers that have a notion of it.',
+        },
+        validateCommand: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'Shell command the core runs in the workspace when a turn ends. Work does not reach review until it passes, and it is re-run after a rebase.',
+        },
+        expectedFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Repo-relative paths this task is likely to touch. Used to warn about overlap before any work starts.',
+        },
+      },
+    },
+  },
+} as const;
+
 const PLUGIN_SCHEMA = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   $id: 'https://pied.dev/schema/plugin.json',
@@ -204,6 +298,8 @@ export function schemaFor(name: SchemaName): unknown {
       return CONFIG_SCHEMA;
     case 'plugin':
       return PLUGIN_SCHEMA;
+    case 'task':
+      return TASK_SCHEMA;
     case 'events':
       return eventsSchema();
     case 'protocol':

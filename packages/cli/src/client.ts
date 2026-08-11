@@ -167,6 +167,24 @@ export class DaemonClient {
         ),
       );
       ws.on('close', () => {
+        // A reply that can no longer arrive has to settle the promise waiting for
+        // it. `pied stop` makes that ordinary rather than exceptional — the daemon
+        // answers and then closes the socket the answer came over — but the same
+        // window is what left a one-shot command hanging on a daemon that died
+        // mid-command, with nothing to print and no exit code.
+        for (const [id, settle] of this.#waiting) {
+          settle({
+            kind: 'result',
+            id,
+            ok: false,
+            error: {
+              code: 'daemon.closed',
+              message: 'the daemon closed the connection before answering',
+              hint: `Check \`pied logs\` (${daemonLogFile()}).`,
+            },
+          });
+        }
+        this.#waiting.clear();
         for (const h of this.#closeHandlers) h();
       });
       ws.on('message', (raw) => {

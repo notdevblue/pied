@@ -15,6 +15,7 @@ import {
   authorLabel,
   history,
   isGate,
+  renderStaleBasis,
   summarise,
 } from '@pied/shared';
 import type { ProjectView } from './fleet.js';
@@ -513,6 +514,18 @@ export function renderEntry(
           entry.validation?.ok === true ? ok : entry.validation === undefined ? muted : danger,
           width,
         ),
+        // Which tree that verdict was true on. Drawn as attention rather than
+        // danger: nothing here failed, and what is missing is a run nobody has
+        // spent yet.
+        ...(entry.staleBasis
+          ? [
+              line(
+                `${' '.repeat(AUTHOR_WIDTH)}   ${renderStaleBasis(entry.staleBasis)}`,
+                attention,
+                width,
+              ),
+            ]
+          : []),
         // A second reader's findings, on the card rather than in a transcript
         // nobody opens before approving. Advisory: it never changes what the
         // keys do, only what the person pressing them knows.
@@ -782,6 +795,7 @@ function detailLines(
           agent.validation === undefined ? p.muted : agent.validation.ok ? p.ok : p.danger,
       },
     );
+    if (agent.staleBasis) push(renderStaleBasis(agent.staleBasis), { color: p.attention });
   }
 
   if (agent.review !== undefined) {

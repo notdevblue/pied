@@ -153,7 +153,13 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
   PARKED: ['RUNNING', 'ORPHANED', 'DISCARDED'],
   // An orphan can be revived by re-attaching a fresh agent, or thrown away.
   // It can never jump straight to publishing — its work has to be re-reviewed.
-  ORPHANED: ['RUNNING', 'READY_FOR_REVIEW', 'DISCARDED'],
+  //
+  // NEEDS_REBASE is here because an orphan is exactly what that state assumes: a
+  // tree on disk with nothing running against it. `findStaleAgents` has always
+  // returned orphans — their workspace is still leased and still stale — and the
+  // hop was being *skipped*, not declined, so the sync ran with nothing in the
+  // log saying the tree was about to move.
+  ORPHANED: ['RUNNING', 'READY_FOR_REVIEW', 'NEEDS_REBASE', 'DISCARDED'],
   COMPLETED: [],
   DISCARDED: [],
   FAILED: ['DISCARDED'],
@@ -173,6 +179,45 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<AgentState, readonly AgentStat
  * workspace and no work on disk, so there is nothing for a park to preserve.
  */
 export const PARKABLE: readonly AgentState[] = ['RUNNING', 'BLOCKED_ON_USER', 'REVALIDATING'];
+
+/**
+ * States where an agent still means to publish, and so can be made stale by
+ * somebody else publishing first.
+ *
+ * Membership, not permission — and the difference is load-bearing. The projection
+ * records `staleBasis` for everything here, because "the base moved under you" is
+ * true of all of them. Whether the core also *moves the tree* is a second
+ * question and `ALLOWED_TRANSITIONS` is what answers it: `findStaleAgents`
+ * intersects this list with the states that can legally reach NEEDS_REBASE.
+ *
+ * That used to be one test, and four of the six states below could not reach
+ * NEEDS_REBASE at all — so the core started a sync on agents the state machine
+ * refused to move. `#safeTransition` skipped the hop in silence and `#rebase` went
+ * ahead regardless, which left the tree rewritten with nothing in the log saying it
+ * was going to be, and `staleBasis.synced` advancing against a state that never
+ * existed. ORPHANED has since been given the edge it should always have had — no
+ * session, work on disk, which is what NEEDS_REBASE means. The other three have
+ * not, and that is the decision rather than the omission.
+ *
+ * Recording deliberately stays wider than acting. A RUNNING agent is behind and
+ * has to say so on the approval card its turn ends at — but its tree is being
+ * written by a live session, and syncing under one means a rebase mid-edit and a
+ * sentence dropped into the middle of a turn, which is the thing
+ * `agent.messageQueued` exists to avoid. Its turn ends in `#validate` either way,
+ * so the check the sync would have asked for runs regardless.
+ *
+ * PARKED is absent, and that is a known hole rather than a decision: a parked
+ * agent holds its lease and still means to publish, but a sync would happen with
+ * no session to re-validate it, so it is left out of both.
+ */
+export const STALE_ABLE: readonly AgentState[] = [
+  'RUNNING',
+  'BLOCKED_ON_USER',
+  'READY_FOR_REVIEW',
+  'AWAITING_APPROVAL',
+  'REVALIDATING',
+  'ORPHANED',
+];
 
 export function canTransition(from: AgentState, to: AgentState): boolean {
   return ALLOWED_TRANSITIONS[from].includes(to);

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadConfig } from '../src/config.js';
+import { DEFAULT_CONFIG, loadConfig, staleConfigKeys } from '../src/config.js';
 import { configSet } from '../src/config-edit.js';
 
 /**
@@ -81,6 +81,59 @@ describe('layering', () => {
     const { config, warnings } = loadConfig(project);
     expect(config.defaultModel).toBe('opus');
     expect(warnings.join(' ')).toContain('not valid JSON');
+  });
+});
+
+/**
+ * What a running process holds, against what the file says now.
+ *
+ * The incident: `pied config set workspace.setup "npm ci && …"` landed in the
+ * file, the daemon kept the snapshot it booted with, and five workspaces were
+ * provisioned with none of their dependencies. `doctor` and `config get` both read
+ * the file, so both reported the setting as in effect.
+ */
+describe('staleness', () => {
+  it('sees a setting the file has and a running snapshot does not', () => {
+    // The shape that makes this easy to get wrong: optional settings are spread in
+    // conditionally, so `workspace.setup` is *absent* from the snapshot rather than
+    // undefined in it. A walk over one side's keys finds nothing at all.
+    inProject({ workspace: { setup: 'npm ci' } });
+    expect(staleConfigKeys(DEFAULT_CONFIG, project)).toEqual(['workspace.setup']);
+  });
+
+  it('sees one the running snapshot has and the file no longer does', () => {
+    const booted = { ...DEFAULT_CONFIG, workspace: { setup: 'npm ci', setupTimeoutMs: 900_000 } };
+    expect(staleConfigKeys(booted, project)).toEqual(['workspace.setup']);
+  });
+
+  it('says nothing when the two agree', () => {
+    inProject({ defaultModel: 'opus', workspace: { setup: 'npm ci' } });
+    expect(staleConfigKeys(loadConfig(project).config, project)).toEqual([]);
+  });
+
+  it('reaches into a plugin’s own settings', () => {
+    // `plugins.<id>.<key>` is arbitrarily deep and not a list anything knows in
+    // advance. This is also the half of the incident that looked fine: the gitlab
+    // settings written in the same batch happened to equal the defaults, so an MR
+    // that appeared read as proof the whole batch had been picked up.
+    inProject({ plugins: { gitlab: { draft: false } } });
+    const booted = { ...DEFAULT_CONFIG, plugins: { gitlab: { draft: true } } };
+    expect(staleConfigKeys(booted, project)).toEqual(['plugins.gitlab.draft']);
+  });
+
+  it('treats a list as one setting rather than one per element', () => {
+    // `agent.autoAllow.3` in a report is not something a person can act on.
+    const booted = { ...DEFAULT_CONFIG, agent: { ...DEFAULT_CONFIG.agent, autoAllow: ['npm *'] } };
+    inProject({ agent: { autoAllow: ['npm *', 'ls *'] } });
+    expect(staleConfigKeys(booted, project)).toEqual(['agent.autoAllow']);
+  });
+
+  it('refuses to answer while a layer is unparseable', () => {
+    // A file caught mid-write reads as "every key it held reverted" — a large and
+    // wrong diff, on top of the warning that already says what is actually wrong.
+    writeFileSync(join(project, 'pied.config.json'), '{ "defaultModel": ');
+    expect(staleConfigKeys(DEFAULT_CONFIG, project)).toBeUndefined();
+    expect(loadConfig(project).malformed).toBe(true);
   });
 });
 

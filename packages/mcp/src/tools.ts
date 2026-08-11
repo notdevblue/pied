@@ -39,6 +39,12 @@ export const FORBIDDEN_TOOL_COMMANDS: readonly CommandType[] = [
   'agent.discard',
   'approval.resolve',
   'vcs.setup',
+  // Not approval-shaped, and listed here for the same reason the others are: the
+  // point is that no tool is ever registered for it. A stop ends every live
+  // session at once and each loses the turn it was in, which is the user's tokens
+  // — COMMAND_POLICY already refuses it for `mcp`, and this is what makes adding
+  // the tool anyway a failing assertion rather than a working feature.
+  'daemon.stop',
 ];
 
 /**

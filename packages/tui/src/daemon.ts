@@ -68,12 +68,23 @@ export function useDaemon(client: DaemonClient): DaemonView {
       }
     });
 
-    void client.execute({ type: 'query.status' }).then((s) => {
-      if (live) setSnapshot(s);
-    });
-    void client.execute({ type: 'query.events', sinceSeq: 0 }).then((r) => {
-      if (live) setEvents(r.events as StoredEvent<DomainEvent>[]);
-    });
+    // Both carry a `.catch`, like `refresh` above does. A request the daemon never
+    // answers now settles as a failure instead of hanging — `DaemonClient` closes
+    // out whatever is waiting when the socket goes, which is what keeps `pied stop`
+    // from hanging on its own reply — so an unhandled rejection here would take the
+    // terminal down at the moment it should be drawing "the daemon went away".
+    void client
+      .execute({ type: 'query.status' })
+      .then((s) => {
+        if (live) setSnapshot(s);
+      })
+      .catch(() => undefined);
+    void client
+      .execute({ type: 'query.events', sinceSeq: 0 })
+      .then((r) => {
+        if (live) setEvents(r.events as StoredEvent<DomainEvent>[]);
+      })
+      .catch(() => undefined);
 
     return () => {
       live = false;

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '../src/config.js';
-import { runDoctor } from '../src/doctor/index.js';
+import { appendLineCommand, runDoctor } from '../src/doctor/index.js';
 import { runStandaloneDoctor } from '../src/doctor/standalone.js';
 import { configFields } from '../src/config-edit.js';
 import { silentLogger } from '../src/logger.js';
@@ -30,10 +30,20 @@ const READ_ONLY_COMMANDS = [
 
 describe('doctor', () => {
   let home: string;
+  let prevHome: string | undefined;
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'pied-doc-'));
+    // The standalone path reads the machine config layer and the project registry
+    // from PIED_HOME, so without this a developer's own `workspace.setup` or a port
+    // they happen to have a daemon on decides what these checks report.
+    prevHome = process.env['PIED_HOME'];
+    process.env['PIED_HOME'] = home;
   });
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  afterEach(() => {
+    if (prevHome === undefined) delete process.env['PIED_HOME'];
+    else process.env['PIED_HOME'] = prevHome;
+    rmSync(home, { recursive: true, force: true });
+  });
 
   async function registryWithFixtures(): Promise<PluginRegistry> {
     const registry = new PluginRegistry({
@@ -183,6 +193,155 @@ describe('doctor', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  /**
+   * A running daemon serving configuration nobody can see any more.
+   *
+   * `pied config set workspace.setup …` wrote the file; the daemon kept the
+   * snapshot it booted with. doctor warned, the user fixed it, doctor re-read the
+   * file and the warning was gone — so the diagnose→fix loop reported itself
+   * complete while five workspaces went out with no dependencies in them.
+   */
+  it('fails when a running process holds configuration the file has moved past', async () => {
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      live: { staleConfigKeys: ['workspace.setup'], port: 4517, startedAt: '2026-08-11T00:00:00Z' },
+    });
+    const check = report.checks.find((c) => c.id === 'config.stale');
+    // A fail, not a warn: `ok` is "no fail anywhere" and an agent loops until
+    // `ok`, so a warn would end that loop with the old values still in effect —
+    // the same false completion this check exists to end.
+    expect(check?.status).toBe('fail');
+    expect(report.ok).toBe(false);
+    expect(check?.detail).toContain('workspace.setup');
+    expect(check?.detail).toContain('4517');
+    // A command, and an automatable one, now that `pied stop` exists. This was
+    // prose and `automatable: false` for exactly one reason — there was no command
+    // to name — and that made this the check an unattended setup could never get
+    // past. What kept it honest moves into the command instead: `pied stop`
+    // refuses while any session is live, so the loop succeeds on the cold setup
+    // this check was written for and stops loudly on a busy machine rather than
+    // spending five agents' turns. `--force` is where that decision lives.
+    expect(check?.fix?.command).toBe('pied stop');
+    expect(check?.fix?.automatable).toBe(true);
+    expect(check?.fix?.reason).toContain('--force');
+  });
+
+  it('still reports it when there is no port or start time to name', async () => {
+    // What `doctor.run` reaches over the bus: the engine answers from inside the
+    // process, where the snapshot *is* what is running — but it knows neither which
+    // port the daemon around it bound nor whether there is a daemon at all. This is
+    // the rendering a `/system` panel shows, so the sentence has to survive both
+    // slots being empty.
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      live: { staleConfigKeys: ['agent.autoAllow', 'workspace.setup'] },
+    });
+    const check = report.checks.find((c) => c.id === 'config.stale');
+    expect(check?.status).toBe('fail');
+    expect(check?.detail).toContain('2 setting(s)');
+    expect(check?.detail).toContain('agent.autoAllow, workspace.setup');
+    expect(check?.detail).not.toMatch(/ {2}|,,| ,/);
+    expect(check?.fix?.command).not.toContain('undefined');
+  });
+
+  it('passes only once something answered, and stays silent when nothing did', async () => {
+    const current = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      live: { staleConfigKeys: [], port: 4517 },
+    });
+    expect(current.checks.find((c) => c.id === 'config.stale')?.status).toBe('pass');
+
+    // Nothing answered: absent, never a pass. A daemon that was never reached, one
+    // serving another project, one too old to answer — reporting any of those as
+    // "current" is the same unverified claim in a new place.
+    const nothing = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+    });
+    expect(nothing.checks.some((c) => c.id === 'config.stale')).toBe(false);
+  });
+
+  it('says nothing about staleness standalone with no daemon up', async () => {
+    // The standalone path asks over HTTP, because whether a daemon is up is
+    // answered by asking it and by nothing else. Nobody is listening for this
+    // temp directory, so there is no answer and therefore no check.
+    const report = await runStandaloneDoctor(home, [FIXTURES]);
+    expect(report.checks.some((c) => c.id === 'config.stale')).toBe(false);
+  });
+
+  /**
+   * `.pied/` holds the event log, and git was never told to ignore it — so every
+   * `git status` in the project reported Pied's state as untracked work. Measured
+   * on a real repository.
+   */
+  it('warns when git does not ignore Pied’s own state directory, and the fix resolves it', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'pied-doc-ignore-'));
+    try {
+      execFileSync('git', ['init', repo], { windowsHide: true });
+      const deps = {
+        registry: await registryWithFixtures(),
+        config: DEFAULT_CONFIG,
+        projectDir: repo,
+        vcsDetected: 'git',
+      };
+      const check = (await runDoctor(deps)).checks.find((c) => c.id === 'project.stateIgnored');
+      expect(check?.status).toBe('warn');
+      // Git's own local excludes, not the user's `.gitignore`: nothing to commit,
+      // and no file somebody else wrote is touched.
+      expect(check?.fix?.automatable).toBe(true);
+      // Node rather than `>>`. Measured: Windows PowerShell 5.1 appends UTF-16LE,
+      // which leaves the file half one encoding and half the other, git still
+      // answering "not ignored", and the diagnose→fix loop running forever over a
+      // file it corrupted on the way past — while marked automatable, so nobody is
+      // watching when it happens.
+      expect(check?.fix?.command).not.toContain('>>');
+      expect(check?.fix?.command).toMatch(/^node -e "require\('fs'\)\.appendFileSync\(/);
+
+      // The one thing that makes a fix a fix: doing it makes the check pass. Run
+      // through node directly rather than through a shell — the shells were each
+      // measured separately, and a test that picks one is a test about that shell.
+      const js = /^node -e "(.*)"$/.exec(check!.fix!.command)?.[1];
+      expect(js).toBeTruthy();
+      execFileSync(process.execPath, ['-e', js!], { cwd: repo, windowsHide: true });
+      const after = await runDoctor(deps);
+      expect(after.checks.some((c) => c.id === 'project.stateIgnored')).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('ships the ignore check without a fix rather than one that will not parse', () => {
+    // A quote in the path cannot go inside the quoted string the command is built
+    // from. A check with no fix is a dead end and that is allowed; a fix that fails
+    // to parse is the non-terminating loop the contract forbids.
+    expect(appendLineCommand("/tmp/o'brien/.git/info/exclude", '.pied/')).toBeUndefined();
+    // Backslashes are normalised rather than refused: `--git-path` answers with
+    // forward slashes, but a path is not worth losing the fix over either way.
+    expect(appendLineCommand('C:\\r\\n\\o\\.git\\info\\exclude', '.pied/')).toContain(
+      "'C:/r/n/o/.git/info/exclude'",
+    );
+  });
+
+  it('says nothing about ignoring state where git cannot answer', async () => {
+    // `check-ignore` exits 128 outside a repository. A warning about nothing is
+    // worse than no warning, so the check is absent rather than firing — and this
+    // is also why it is asked at all rather than `.gitignore` being parsed.
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      vcsDetected: 'git',
+    });
+    expect(report.checks.some((c) => c.id === 'project.stateIgnored')).toBe(false);
   });
 
   it('reports no-provider as a failure rather than a silent empty list', async () => {

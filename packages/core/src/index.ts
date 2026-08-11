@@ -20,6 +20,11 @@ export {
   type LoadedPlugin,
 } from './plugins/loader.js';
 export {
+  findProjectVcs,
+  openProbeRegistry,
+  type ProbeRegistry,
+} from './plugins/detect.js';
+export {
   PluginRegistry,
   type McpContribution,
   type PluginStatus,
@@ -42,19 +47,29 @@ export {
   PLAN_SCHEMA,
   PlanParseError,
   parsePlan,
+  parsePlanFile,
+  parseTaskSpecs,
   toTaskSpecs,
+  type PlanFile,
   type ProposedPlan,
   type ProposedTask,
 } from './orchestrator/plan-schema.js';
 export { orchestratorPrompt, type OrchestratorContext } from './orchestrator/prompt.js';
-export { CommandBus, toPiedError } from './bus.js';
+export { CommandBus, toPiedError, type BusDeps } from './bus.js';
 export { runDoctor, type DoctorDeps } from './doctor/index.js';
 export { runStandaloneDoctor } from './doctor/standalone.js';
+// Exported for a surface that wants to say "set in the file, not in effect" next to
+// a value it prints: asking the daemon is the only way to know that, and a second
+// implementation of the question is a second answer waiting to disagree with this
+// one.
+export { askDaemonConfig, type LiveConfigState } from './doctor/daemon.js';
 export { allModels, providerModels, type ProviderModels } from './models.js';
 export {
   DEFAULT_CONFIG,
   EFFORTS,
+  configKeyDiff,
   loadConfig,
+  staleConfigKeys,
   type ConfigLoadResult,
   type Effort,
   type PiedConfig,
@@ -63,7 +78,9 @@ export {
   ConfigEditError,
   configFields,
   configGet,
+  configOrigins,
   configSet,
+  type ConfigOrigin,
   type ConfigScope,
   type ConfigSetResult,
   type ConfigView,
@@ -89,7 +106,7 @@ export {
   resolvePort,
   type ProjectEntry,
 } from './projects.js';
-export { schemaFor, type SchemaName } from './schema/index.js';
+export { SCHEMA_NAMES, schemaFor, type SchemaName } from './schema/index.js';
 export { Daemon, ensureToken, tokenPath, type DaemonOptions } from './daemon.js';
 export { createRuntime, type Runtime, type RuntimeOptions } from './runtime.js';
 export { scaffold, validateId, type ScaffoldOptions, type ScaffoldResult } from './scaffold.js';

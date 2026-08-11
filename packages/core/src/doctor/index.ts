@@ -1,8 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import type { DoctorCheck, DoctorReport } from '@pied/plugin-api';
 import type { PiedConfig } from '../config.js';
+import { configFile, eventLogFile } from '../paths.js';
 import type { PluginRegistry } from '../plugins/registry.js';
+import type { LiveConfigState } from './daemon.js';
 
 /**
  * `pied doctor` is written for a machine first.
@@ -27,6 +30,15 @@ export interface DoctorDeps {
   readonly configWarnings?: readonly string[];
   /** Where plugins were looked for. Reported when none were found. */
   readonly searchPaths?: readonly string[];
+  /**
+   * What a process already running this project says about its own configuration.
+   *
+   * Absent means nothing answered, or nothing could be established — never "it is
+   * current". `deps.config` cannot stand in for it: read from inside a daemon it is
+   * the live snapshot, read standalone it is the file, and the whole question is
+   * whether those two are still the same thing.
+   */
+  readonly live?: LiveConfigState;
 }
 
 const MIN_NODE_MAJOR = 22;
@@ -35,6 +47,14 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
 
   checks.push(nodeCheck());
+
+  // Whether anything written to the file has reached the process that acts on it.
+  //
+  // First of the config checks on purpose: every one below reads the file, so if a
+  // running daemon is on an older snapshot then "workspace.setup is set" is a fact
+  // about the file and not about what the next dispatch will do.
+  const stale = staleConfigCheck(deps);
+  if (stale) checks.push(stale);
 
   for (const warning of deps.configWarnings ?? []) {
     checks.push({
@@ -209,6 +229,11 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     }
   }
 
+  if (deps.vcsDetected === 'git') {
+    const ignored = stateIgnoredCheck(deps.projectDir);
+    if (ignored) checks.push(ignored);
+  }
+
   // Can a dispatched agent actually build what it edits? ------------------
   if (deps.config.workspace.setup === undefined) {
     const detected = detectDependencyManager(deps.projectDir);
@@ -319,6 +344,165 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
 
   const ok = checks.every((c) => c.status !== 'fail');
   return { ok, checks };
+}
+
+/**
+ * A running daemon serving configuration nobody can see any more.
+ *
+ * The failure this reports had no symptom: `pied config set workspace.setup ...`
+ * wrote the file, the daemon kept the snapshot it booted with, and both `doctor`
+ * and `config get` read the file and agreed the setting was in effect. So the
+ * diagnose→fix loop reported itself complete while five workspaces were being
+ * provisioned with no dependencies in them.
+ *
+ * A **fail** rather than a warn, and that is the whole point: `ok` is
+ * `every(status !== 'fail')` and an agent loops until `ok`, so a warn here would
+ * end that loop with the daemon still on the old values — the same false
+ * completion, one step along. It is also the shape `config.defaultModel` already
+ * uses: not a caveat about how something behaves, a statement that the
+ * configuration is not in effect.
+ */
+function staleConfigCheck(deps: DoctorDeps): DoctorCheck | undefined {
+  const live = deps.live;
+  // Nothing answered, or nothing could be established. Silence, never a pass:
+  // freshness that was not verified must not be reported as verified.
+  if (!live) return undefined;
+
+  const where = live.port === undefined ? '' : ` on port ${live.port}`;
+  if (live.staleConfigKeys.length === 0) {
+    return {
+      id: 'config.stale',
+      status: 'pass',
+      detail: `the pied process serving this project${where} is running the configuration in ${configFile(deps.projectDir)}`,
+    };
+  }
+
+  const since = live.startedAt === undefined ? '' : `, started ${live.startedAt},`;
+  return {
+    id: 'config.stale',
+    status: 'fail',
+    detail:
+      `the pied process serving this project${where}${since} is running the configuration it was started ` +
+      `with — ${live.staleConfigKeys.length} setting(s) now differ from ${configFile(deps.projectDir)}: ` +
+      `${live.staleConfigKeys.join(', ')}. Those values are not in effect for anything it does. ` +
+      '`pied config set` writes the file and cannot reach into a running process, and every other check ' +
+      'here reads that same file — so they will all agree the value is set.',
+    fix: {
+      // A command now, because `pied stop` exists. Automatable because the setup
+      // this check was written for has nothing running: it succeeds, the next
+      // command starts a daemon on the current configuration, and the loop moves
+      // on. It is `pied stop` and not `--force` on purpose — the refusal is what
+      // keeps an unattended run from spending five agents' turns, and the decision
+      // to pay that stays where a person can make it.
+      command: 'pied stop',
+      automatable: true,
+      reason:
+        'A restart ends every live session, and each loses the turn it was in — so this refuses while any is running, and `pied stop --force` is how that is chosen. No work is at risk either way: every workspace lease survives, and a restart re-attaches what the provider can resume and surfaces the rest as ORPHANED.',
+    },
+  };
+}
+
+/**
+ * Pied's own state directory, in a repository nobody told to ignore it.
+ *
+ * `.pied/` holds the event log and its write-ahead files, so until it is ignored
+ * every `git status` in the project reports Pied's state as untracked work —
+ * measured on a real repository, where it then had to be kept out of a commit by
+ * hand.
+ *
+ * `git check-ignore` is asked rather than `.gitignore` read: the answer depends on
+ * nested ignore files, `.git/info/exclude` and a global excludes file, and
+ * re-implementing that is how a check becomes confidently wrong. It exits 0 for
+ * ignored, 1 for not, and 128 when it cannot tell — the last of which has to stay
+ * silent, because a warning about nothing is worse than no warning.
+ */
+function stateIgnoredCheck(projectDir: string): DoctorCheck | undefined {
+  // The log file rather than the directory: a directory-only pattern (`.pied/`)
+  // does not match a path git cannot see is a directory, so asking about `.pied`
+  // answers "not ignored" on a project that has already fixed this.
+  const logPath = relative(projectDir, eventLogFile(projectDir)).split(sep).join('/');
+  const stateDir = logPath.split('/')[0];
+  if (stateDir === undefined || gitIgnores(projectDir, logPath) !== false) return undefined;
+
+  // `--git-path` rather than `.git/info/exclude`: in a linked worktree `.git` is a
+  // file, so that path does not exist — git answers with the main repository's copy,
+  // absolute and forward-slashed even on Windows.
+  const exclude = gitPathOf(projectDir, 'info/exclude');
+  const fix = exclude === undefined ? undefined : appendLineCommand(exclude, `${stateDir}/`);
+
+  return {
+    id: 'project.stateIgnored',
+    status: 'warn',
+    // The detail carries the whole answer, because `fix` is absent whenever the
+    // path cannot be embedded safely and a check with no fix has to be actionable
+    // by reading.
+    detail:
+      `git does not ignore ${stateDir}/, where Pied keeps this project's event log — so every ` +
+      `\`git status\` from the first daemon start reports it as untracked. Adding ${stateDir}/ to ` +
+      `${exclude ?? "git's own local excludes"} leaves no change to commit; put it in .gitignore ` +
+      'instead if everyone working on this repository should inherit it.',
+    // Writing inside `.git/` is what `vcs-git` already does for its pre-push hook.
+    // The rule it observes — never overwrite what somebody else wrote — is about
+    // the user's tracked files, and `.gitignore` is one of those while
+    // `info/exclude` is not.
+    ...(fix === undefined ? {} : { fix: { command: fix, automatable: true } }),
+  };
+}
+
+/**
+ * Appending a line to a file, without depending on what the shell does with `>>`.
+ *
+ * `echo x >> file` is not portable enough to hand out unsupervised, and the way it
+ * fails is the worst available: measured, Windows PowerShell 5.1 appends UTF-16LE,
+ * so a UTF-8 `info/exclude` ends up half one encoding and half the other,
+ * `git check-ignore` still answers "not ignored", and the diagnose→fix loop runs
+ * forever — having corrupted a file on its way past. That is the shape the
+ * read-only-fix rule exists to forbid, made worse by being `automatable`.
+ * `appendFileSync` writes UTF-8 whichever shell invoked node, and node is
+ * guaranteed here: `node.version` is the first check, and `./pied` is `exec node`.
+ *
+ * The leading newline is for a file that does not end in one — a plain append joins
+ * onto its last pattern and breaks that too, while a blank line in an exclude file
+ * matches nothing.
+ *
+ * `undefined` when the path cannot go inside a quoted string; the check then ships
+ * without a fix rather than with one that will not parse.
+ *
+ * Exported to be asserted on directly: the quoting is the part that has to be right
+ * and the part a report cannot show you.
+ */
+export function appendLineCommand(path: string, line: string): string | undefined {
+  const target = path.replace(/\\/g, '/');
+  if (/['"\r\n]/.test(target)) return undefined;
+  return `node -e "require('fs').appendFileSync('${target}','\\n${line}\\n')"`;
+}
+
+/** `true` ignored, `false` not, `undefined` git could not answer. */
+function gitIgnores(projectDir: string, path: string): boolean | undefined {
+  try {
+    execFileSync('git', ['check-ignore', '-q', '--', path], {
+      cwd: projectDir,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return true;
+  } catch (err) {
+    // Exit 1 is a real answer. Anything else — 128, git not installed — is not.
+    return (err as { status?: unknown }).status === 1 ? false : undefined;
+  }
+}
+
+function gitPathOf(projectDir: string, name: string): string | undefined {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--git-path', name], {
+      cwd: projectDir,
+      encoding: 'utf8',
+      windowsHide: true,
+    }).trim();
+    return out.length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

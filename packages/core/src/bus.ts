@@ -22,13 +22,34 @@ import { Engine, EngineError } from './engine.js';
  * and rather than instance state so two concurrent dispatches from different
  * surfaces cannot clobber each other.
  */
+export interface BusDeps {
+  /**
+   * Whoever owns this process, if anyone has said so yet.
+   *
+   * A lookup rather than the handler itself: the bus is assembled before the
+   * daemon that can be stopped exists, and "nobody registered one" has to stay
+   * distinguishable from "stopped" — a `daemon.stop` that quietly did nothing is
+   * the same false completion the command was added to end.
+   *
+   * The handler it returns must **return before anything is closed**. The result
+   * of `daemon.stop` travels over the socket the stop is about to terminate, so a
+   * handler that shuts down inline answers by disconnecting and leaves the caller
+   * waiting on a promise nothing will settle — a hang, in the one command an
+   * unattended loop reaches for when it is already stuck. Scheduling is the
+   * handler's job because only the process owner knows what it has to flush.
+   */
+  readonly findStopHandler?: () => (() => void) | undefined;
+}
+
 export class CommandBus {
   readonly #engine: Engine;
   readonly #config: PiedConfig;
+  readonly #deps: BusDeps;
 
-  constructor(engine: Engine, config: PiedConfig) {
+  constructor(engine: Engine, config: PiedConfig, deps: BusDeps = {}) {
     this.#engine = engine;
     this.#config = config;
+    this.#deps = deps;
   }
 
   async execute<C extends Command>(command: C, origin: Origin): Promise<CommandResults[C['type']]> {
@@ -101,6 +122,8 @@ export class CommandBus {
         return { ok: true } as const;
       case 'agent.validate':
         return engine.revalidate(command.agentId);
+      case 'agent.rebase':
+        return engine.rebase(command.agentId);
       case 'agent.discard':
         await engine.discard(command.agentId);
         return { ok: true } as const;
@@ -124,6 +147,22 @@ export class CommandBus {
         return engine.pluginList();
       case 'vcs.setup':
         return engine.setupVcs();
+      case 'daemon.stop': {
+        // The engine decides whether this is allowed and what it costs; the owner
+        // of the process only carries it out. Asked in that order so a refusal
+        // never leaves a half-stopped daemon behind.
+        const stop = this.#deps.findStopHandler?.();
+        if (stop === undefined) {
+          throw new EngineError(
+            'daemon.notStoppable',
+            'nothing here owns a stoppable process',
+            'This engine was built without a daemon around it — `pied mcp` and the tests are that shape. Stop the process that started it.',
+          );
+        }
+        const interrupted = engine.stopPlan(command.force === true);
+        stop();
+        return { ok: true, interrupted } as const;
+      }
     }
   }
 }

@@ -143,6 +143,15 @@ export interface ConfigLoadResult {
   readonly exists: boolean;
   /** The machine layer underneath it. */
   readonly machinePath: string;
+  /**
+   * A layer is there and could not be parsed, so every setting it held has
+   * fallen back to the layer underneath.
+   *
+   * The warning says so, but a caller that compares two loads needs to know it
+   * without reading prose: a file caught mid-write reads as "every key in it
+   * reverted", which is a large and entirely wrong answer.
+   */
+  readonly malformed: boolean;
 }
 
 /**
@@ -162,13 +171,82 @@ export function loadConfig(projectDir: string): ConfigLoadResult {
   const withMachine = merge(DEFAULT_CONFIG, machine.raw, warnings, 'machine');
   const config = merge(withMachine, project.raw, warnings, 'project');
 
-  return { config, warnings, path: projectPath, exists: project.exists, machinePath };
+  return {
+    config,
+    warnings,
+    path: projectPath,
+    exists: project.exists,
+    machinePath,
+    malformed: machine.malformed || project.malformed,
+  };
+}
+
+/**
+ * Which settings two configurations disagree about, as dotted paths.
+ *
+ * Both sides' keys are unioned at every level. `PiedConfig` spreads its optional
+ * settings in conditionally, so a `workspace.setup` that is set on disk and
+ * absent from a running daemon's snapshot exists on one side only — and that is
+ * the exact shape of the failure this was written for. Walking one side's keys
+ * would report nothing.
+ *
+ * An array is one value rather than a path per element: `agent.autoAllow` is
+ * what a person edits, and `agent.autoAllow.3` would bury that in a report.
+ */
+export function configKeyDiff(a: PiedConfig, b: PiedConfig): string[] {
+  const out: string[] = [];
+  diffInto(a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>, '', out);
+  return out.sort();
+}
+
+function diffInto(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  prefix: string,
+  out: string[],
+): void {
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const path = prefix === '' ? key : `${prefix}.${key}`;
+    const av = a[key];
+    const bv = b[key];
+    // `plugins.<id>.<key>` is reached this way; the nesting is not fixed, so the
+    // walk is by shape rather than by a list of known paths.
+    if (isPlainObject(av) && isPlainObject(bv)) {
+      diffInto(av, bv, path, out);
+    } else if (JSON.stringify(av ?? null) !== JSON.stringify(bv ?? null)) {
+      out.push(path);
+    }
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * What a live process is honouring, against what the file says now.
+ *
+ * A daemon holds the configuration it was started with; `pied config set` writes
+ * the file and cannot reach into it. So `config get` and `doctor` — both reading
+ * the file — agreed a setting was in effect while the daemon that would act on
+ * it had never seen the value, and the diagnose→fix loop reported itself
+ * complete. Answered against the disk here and now, because the file is the side
+ * that moved.
+ *
+ * `undefined` is "cannot tell", which is a third answer from "nothing differs":
+ * an unparseable layer would make every key it holds look reverted. `doctor`
+ * already reports that as `config.warning`, and a spurious diff would bury it.
+ */
+export function staleConfigKeys(live: PiedConfig, projectDir: string): string[] | undefined {
+  const onDisk = loadConfig(projectDir);
+  return onDisk.malformed ? undefined : configKeyDiff(live, onDisk.config);
 }
 
 interface Layer {
   readonly raw: Record<string, unknown>;
   readonly exists: boolean;
   readonly warnings: readonly string[];
+  readonly malformed: boolean;
 }
 
 function readLayer(path: string): Layer {
@@ -176,15 +254,21 @@ function readLayer(path: string): Layer {
   try {
     text = readFileSync(path, 'utf8');
   } catch {
-    return { raw: {}, exists: false, warnings: [] };
+    return { raw: {}, exists: false, warnings: [], malformed: false };
   }
   try {
     const parsed = JSON.parse(text) as unknown;
-    return { raw: (parsed ?? {}) as Record<string, unknown>, exists: true, warnings: [] };
+    return {
+      raw: (parsed ?? {}) as Record<string, unknown>,
+      exists: true,
+      warnings: [],
+      malformed: false,
+    };
   } catch (err) {
     return {
       raw: {},
       exists: true,
+      malformed: true,
       warnings: [
         `${path} is not valid JSON (${err instanceof Error ? err.message : String(err)}); ignoring it`,
       ],

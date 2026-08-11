@@ -24,6 +24,20 @@ interface Config {
   readonly baseUrl: string;
 }
 
+/**
+ * Why the token checks below carry no `fix`.
+ *
+ * A secret is read from the environment of the process running Pied and from
+ * nowhere else, so `pied config set` has no path for one, and the syntax for
+ * exporting a variable belongs to whichever shell the user is in. Both halves of
+ * a fix are missing, so the detail carries the whole answer — the same shape
+ * `project.stateIgnored` uses when it cannot embed a path safely.
+ */
+const SECRET_HINT =
+  'SENTRY_AUTH_TOKEN is read from the environment of the process running Pied — there is no ' +
+  '`pied config set` path for a secret — so export it in the shell that starts `pied`. A process ' +
+  'already running keeps the environment it was started with, so set it first, then `pied stop`.';
+
 function readConfig(host: PluginHostApi): Config {
   const c = host.config;
   const str = (k: string): string | undefined =>
@@ -56,12 +70,7 @@ class Sentry {
       checks.push({
         id: 'ext.sentry.token',
         status: 'warn',
-        detail: 'SENTRY_AUTH_TOKEN is not set; Sentry features are inactive',
-        fix: {
-          command: 'set SENTRY_AUTH_TOKEN=<your-token>',
-          automatable: false,
-          reason: 'Only the user can create a Sentry auth token.',
-        },
+        detail: `SENTRY_AUTH_TOKEN is not set, so Sentry features are inactive. ${SECRET_HINT}`,
       });
       return checks;
     }
@@ -92,12 +101,7 @@ class Sentry {
       checks.push({
         id: 'ext.sentry.auth',
         status: 'fail',
-        detail: `Sentry authentication failed: ${auth.error}`,
-        fix: {
-          command: 'set SENTRY_AUTH_TOKEN=<new-token>',
-          automatable: false,
-          reason: 'Only the user can create or refresh a Sentry auth token.',
-        },
+        detail: `Sentry authentication failed: ${auth.error}. ${SECRET_HINT}`,
       });
     } else {
       checks.push({
