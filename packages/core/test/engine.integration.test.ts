@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +54,15 @@ function makeSandbox(): Sandbox {
   git(work, ['remote', 'add', 'origin', posix(origin)]);
   const branch = git(work, ['rev-parse', '--abbrev-ref', 'HEAD']);
   git(work, ['push', '-u', 'origin', branch]);
+
+  // The machine layer, so a test that writes its own pied.config.json does not
+  // drop the model with it. The engine refuses to start a session without one.
+  mkdirSync(home, { recursive: true });
+  writeFileSync(
+    join(home, 'config.json'),
+    JSON.stringify({ defaultProvider: 'fake', defaultModel: 'fake-model' }),
+    'utf8',
+  );
 
   return { base, work, origin, home, logPath: join(base, 'events.sqlite'), branch };
 }
@@ -239,7 +248,7 @@ describe('engine end to end', () => {
     // venv. Without this the agent edits code it cannot compile or test.
     writeFileSync(
       join(sandbox.work, 'pied.config.json'),
-      JSON.stringify({ defaultProvider: 'fake', workspace: { setup: 'mkdir deps-installed' } }),
+      JSON.stringify({ defaultProvider: 'fake', defaultModel: 'fake-model', workspace: { setup: 'mkdir deps-installed' } }),
       'utf8',
     );
     process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([
@@ -278,7 +287,7 @@ describe('engine end to end', () => {
     // it never verified, and looks identical to one that worked.
     writeFileSync(
       join(sandbox.work, 'pied.config.json'),
-      JSON.stringify({ defaultProvider: 'fake', workspace: { setup: 'exit 3' } }),
+      JSON.stringify({ defaultProvider: 'fake', defaultModel: 'fake-model', workspace: { setup: 'exit 3' } }),
       'utf8',
     );
     process.env['PIED_FAKE_SCRIPT'] = JSON.stringify([{ kind: 'done' }]);

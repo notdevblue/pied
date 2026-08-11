@@ -25,6 +25,20 @@ function fields(): readonly SetupField[] {
 /** `''` means "leave it to the provider", which is not the same as choosing low. */
 export const EFFORT_CHOICES: readonly string[] = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+/**
+ * The model has no such blank.
+ *
+ * "Leave it to the provider" reads like a default and is not one: the SDK picks
+ * `claude-opus-4-5-20251101` regardless of anything the user has configured, and
+ * the log could not even name it. Effort keeps its blank because an unset effort
+ * costs nothing; an unset model costs money.
+ */
+export function modelChoices(models: readonly string[], chosen: string): readonly string[] {
+  const all = [...models];
+  if (chosen.length > 0 && !all.includes(chosen)) all.push(chosen);
+  return all;
+}
+
 export interface SetupState {
   readonly field: SetupField;
   readonly home: string;
@@ -62,19 +76,24 @@ export function homeIsFixed(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 export function startSetup(home: string, model = '', effort = ''): SetupState {
-  return { field: fields()[0] ?? 'model', home, model, effort, models: [''], modelsLoaded: false };
+  return { field: fields()[0] ?? 'model', home, model, effort, models: [], modelsLoaded: false };
 }
 
 /**
  * The list a provider advertised, once it arrives.
  *
  * Anything already chosen is kept even if the provider does not list it — a
- * model set by hand in the config is not evidence that the config is wrong.
+ * model set by hand in the config is not evidence that the config is wrong. The
+ * first entry is selected when nothing was, so the screen never rests on a blank.
  */
 export function withModels(state: SetupState, models: readonly string[]): SetupState {
-  const all = ['', ...models];
-  if (state.model.length > 0 && !all.includes(state.model)) all.push(state.model);
-  return { ...state, models: all, modelsLoaded: true };
+  const all = modelChoices(models, state.model);
+  return {
+    ...state,
+    models: all,
+    modelsLoaded: true,
+    model: state.model.length > 0 ? state.model : (all[0] ?? ''),
+  };
 }
 
 function step(field: SetupField, delta: number): SetupField {
@@ -97,9 +116,10 @@ export function setupKey(state: SetupState, input: string, key: KeyLike): SetupA
     return { kind: 'state', state: { ...state, field: step(state.field, 1) } };
   }
   if (key.return) {
-    // A home is the one answer that cannot be blank: everything else falls back
-    // to the provider, and there is nowhere for state to go without this.
+    // Two answers cannot be blank. There is nowhere for state to go without a
+    // home, and a blank model is the provider picking one nobody chose.
     if (state.home.trim().length === 0) return { kind: 'ignore' };
+    if (state.model.length === 0) return { kind: 'ignore' };
     return { kind: 'save', state };
   }
 
@@ -146,5 +166,5 @@ export function effortLabel(effort: string): string {
 
 export function modelLabel(state: SetupState): string {
   if (!state.modelsLoaded) return 'asking the providers…';
-  return state.model.length === 0 ? 'provider default' : state.model;
+  return state.model.length === 0 ? 'no provider advertised one' : state.model;
 }

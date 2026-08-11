@@ -127,8 +127,16 @@ export type AgentEvent =
    * Emitted as soon as the provider's own session id is known. The core
    * persists it so a daemon restart can re-attach; without it the agent is
    * unrecoverable and goes to ORPHANED. Emit this as early as possible.
+   *
+   * `model` is what the provider actually resolved, which is not always what the
+   * spec asked for. A provider that defaults on the caller's behalf must report
+   * it here, or nothing downstream can say what ran.
    */
-  | { readonly kind: 'session'; readonly providerSessionId: string }
+  | {
+      readonly kind: 'session';
+      readonly providerSessionId: string;
+      readonly model?: string;
+    }
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'thinking'; readonly text: string }
   | {

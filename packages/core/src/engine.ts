@@ -297,7 +297,7 @@ export class Engine {
           task ??
           (agent.kind === 'orchestrator' ? agent.spec.instruction : workerTask(agent.spec)),
         cwd: cwd!,
-        ...(agent.spec.model === undefined ? {} : { model: agent.spec.model }),
+        model: this.#modelFor(agent.spec),
         guard:
           agent.kind === 'orchestrator' ? buildReadOnlyGuardPolicy(cwd!) : buildGuardPolicy(cwd!),
         // A resumed conversation that lost its plan tool could talk and never
@@ -436,6 +436,10 @@ export class Engine {
     if (plan.status !== 'proposed') {
       throw new EngineError('plan.settled', `plan ${planId} is already ${plan.status}`);
     }
+    // Before the approval is durable, not after: `#startAgent` is
+    // fire-and-forget, so a missing model would otherwise create five agents and
+    // fail all five.
+    for (const task of plan.tasks) this.#modelFor(task);
     this.#emit({ type: 'plan.approved', planId, origin });
 
     const agentIds: string[] = [];
@@ -526,6 +530,8 @@ export class Engine {
       provider: providerId,
       ...(model === undefined ? {} : { model }),
     };
+    // Same reason as `approvePlan`: refuse before the log says an agent exists.
+    this.#modelFor(spec);
 
     this.#emit({
       type: 'agent.created',
@@ -791,7 +797,7 @@ export class Engine {
       agentId,
       task: workerTask(spec),
       cwd: ws.root,
-      ...(spec.model === undefined ? {} : { model: spec.model }),
+      model: this.#modelFor(spec),
       ...(this.#effortFor(spec) === undefined ? {} : { effort: this.#effortFor(spec) }),
       guard: buildGuardPolicy(ws.root),
       ...(spec.validateCommand === undefined ? {} : { validateCommand: spec.validateCommand }),
@@ -880,7 +886,7 @@ export class Engine {
       // The real checkout, not a worktree: planning against a copy would mean
       // reading a snapshot of the project rather than the project.
       cwd: this.#opts.projectDir,
-      ...(spec.model === undefined ? {} : { model: spec.model }),
+      model: this.#modelFor(spec),
       ...(this.#effortFor(spec) === undefined ? {} : { effort: this.#effortFor(spec) }),
       guard: buildReadOnlyGuardPolicy(this.#opts.projectDir),
       ...this.#orchestratorExtras(adapter, spec),
@@ -892,7 +898,12 @@ export class Engine {
       for await (const ev of session.events) {
         switch (ev.kind) {
           case 'session':
-            this.#emit({ type: 'agent.session', agentId, providerSessionId: ev.providerSessionId });
+            this.#emit({
+              type: 'agent.session',
+              agentId,
+              providerSessionId: ev.providerSessionId,
+              ...(ev.model === undefined ? {} : { model: ev.model }),
+            });
             break;
           case 'text':
           case 'thinking':
@@ -1051,7 +1062,7 @@ export class Engine {
       return { allow: false, reason: `provider ${providerId} cannot return a structured verdict` };
     }
 
-    const model = this.#opts.config.agent.screen.model;
+    const model = this.#opts.config.agent.screen.model ?? this.#modelFor();
     let session: AgentSession | undefined;
     try {
       session = await adapter.start({
@@ -1099,7 +1110,7 @@ export class Engine {
       const diff = await this.#vcs.provider.diff(ws);
       if (diff.trim().length === 0) return;
 
-      const model = this.#opts.config.agent.review.model;
+      const model = this.#opts.config.agent.review.model ?? this.#modelFor();
       session = await adapter.start({
         agentId: `review-${this.#newId()}`,
         task: reviewPrompt(spec.instruction, spec.validateCommand, clipDiff(diff)),
@@ -1237,6 +1248,25 @@ export class Engine {
   /** The task's own effort if it named one, otherwise whatever the config says. */
   #effortFor(spec: TaskSpec): string | undefined {
     return spec.effort ?? this.#opts.config.defaultEffort;
+  }
+
+  /**
+   * The one place a model is resolved, and it will not guess.
+   *
+   * Passing none does not mean "a sensible default" — it means whatever the
+   * provider's SDK picks, measured on `provider-claude` as
+   * `claude-opus-4-5-20251101` and unaffected by the user's config. A missing
+   * `workspace.setup` does nothing; a missing model spends money.
+   */
+  #modelFor(spec?: TaskSpec): string {
+    const model = spec?.model ?? this.#opts.config.defaultModel;
+    if (model !== undefined && model.length > 0) return model;
+    throw new EngineError(
+      'config.noModel',
+      'no model is configured, and Pied will not let a provider pick one for you',
+      'Run `pied config set --machine defaultModel <name>` — `pied tui` asks on first run, and ' +
+        '`pied doctor` lists what the loaded providers advertise.',
+    );
   }
 
   /** Transition that tolerates an already-terminal agent instead of throwing mid-stream. */

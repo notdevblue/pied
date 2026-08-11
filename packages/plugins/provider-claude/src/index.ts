@@ -352,8 +352,14 @@ class ClaudeSession implements AgentSession {
         if (msg.subtype === 'init' && msg.session_id && msg.session_id !== this.#sessionId) {
           this.#sessionId = msg.session_id;
           // Emitted early and on purpose: without it a daemon restart cannot
-          // re-attach and the agent is orphaned.
-          this.events.push({ kind: 'session', providerSessionId: msg.session_id });
+          // re-attach and the agent is orphaned. `init.model` rides along because
+          // it is the only place the model that actually ran is stated.
+          const model = (msg as { model?: unknown }).model;
+          this.events.push({
+            kind: 'session',
+            providerSessionId: msg.session_id,
+            ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+          });
         }
         break;
 

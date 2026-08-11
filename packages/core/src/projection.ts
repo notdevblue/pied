@@ -29,6 +29,8 @@ export interface AgentRecord {
   workspaceHandle?: Record<string, string>;
   workspaceReleased: boolean;
   providerSessionId?: string;
+  /** What the provider actually ran, once it says so. `spec.model` is the ask. */
+  model?: string;
   changedFiles: string[];
   pending: PendingRequest[];
   /**
@@ -165,7 +167,10 @@ export function applyEvent(world: WorldState, stored: StoredEvent): WorldState {
 
     case 'agent.session': {
       const a = world.agents.get(e.agentId);
-      if (a) a.providerSessionId = e.providerSessionId;
+      if (a) {
+        a.providerSessionId = e.providerSessionId;
+        if (e.model !== undefined) a.model = e.model;
+      }
       break;
     }
 
@@ -321,6 +326,7 @@ export function toAgentSnapshot(a: AgentRecord): AgentSnapshot {
     state: a.state,
     ...(a.workspaceRoot === undefined ? {} : { workspaceRoot: a.workspaceRoot }),
     ...(a.providerSessionId === undefined ? {} : { providerSessionId: a.providerSessionId }),
+    ...(a.model === undefined ? {} : { model: a.model }),
     changedFiles: [...a.changedFiles],
     ...(a.validation === undefined ? {} : { validation: a.validation }),
     ...(a.review === undefined ? {} : { review: a.review }),

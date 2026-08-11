@@ -10,6 +10,8 @@ export interface AgentSnapshot {
   readonly state: AgentState;
   readonly workspaceRoot?: string;
   readonly providerSessionId?: string;
+  /** What the provider actually ran. `spec.model` is what was asked for. */
+  readonly model?: string;
   readonly changedFiles: readonly string[];
   /**
    * What the core's own run of `validateCommand` found.

@@ -152,7 +152,13 @@ class FakeSession {
       for (const step of script) {
         switch (step.kind) {
           case 'session':
-            this.events.push({ kind: 'session', providerSessionId: step.providerSessionId });
+            this.events.push({
+              kind: 'session',
+              providerSessionId: step.providerSessionId,
+              // A real provider reports what it resolved, which is not always
+              // what the spec asked for; `model` lets a test drive that apart.
+              ...(step.model === undefined ? {} : { model: step.model }),
+            });
             break;
           case 'text':
             this.events.push({ kind: 'text', text: step.text });

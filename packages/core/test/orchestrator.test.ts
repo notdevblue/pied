@@ -47,7 +47,7 @@ function makeSandbox(): Sandbox {
   // the read-only assertion can compare against a genuinely clean tree.
   writeFileSync(
     join(work, 'pied.config.json'),
-    JSON.stringify({ defaultProvider: 'fake' }, null, 2),
+    JSON.stringify({ defaultProvider: 'fake', defaultModel: 'fake-model' }, null, 2),
     'utf8',
   );
   git(work, ['add', '-A']);
@@ -536,6 +536,69 @@ describe('orchestrator', () => {
     // Still the same conversation, and still able to hear something new.
     const next = await again.bus.execute({ type: 'plan.request', request: 'still here?' }, 'cli');
     expect(next.agentId).toBe(agentId);
+  });
+
+  /**
+   * No model configured is a refusal, not a default.
+   *
+   * Passing none does not mean "the sensible one" — it means the provider's SDK
+   * picks, which on provider-claude is `claude-opus-4-5-20251101` no matter what
+   * the user configured, and the log could not even name it afterwards. So the
+   * engine will not start a session without one, and says which command fixes it.
+   */
+  it('refuses to start anything when no model is configured', async () => {
+    writeFileSync(
+      join(sandbox.work, 'pied.config.json'),
+      JSON.stringify({ defaultProvider: 'fake' }, null, 2),
+      'utf8',
+    );
+    const rt = await boot();
+
+    await expect(rt.bus.execute({ type: 'plan.request', request: 'anything' }, 'cli')).rejects.toThrow(
+      /no model is configured/,
+    );
+    // Refused before an agent exists, rather than agents that all fail.
+    const err = await rt.bus
+      .execute(
+        {
+          type: 'agent.dispatch',
+          task: { taskId: 't', title: 't', instruction: 'do t', provider: 'fake' },
+        },
+        'cli',
+      )
+      .catch((e: unknown) => e as { message: string; hint?: string });
+    expect(err.message).toMatch(/no model is configured/);
+    expect(err.hint).toMatch(/pied config set --machine defaultModel/);
+    expect((await rt.engine.status()).agents).toHaveLength(0);
+
+    // And `doctor` says the same thing without a daemon, for a headless setup.
+    const report = await rt.bus.execute({ type: 'doctor.run' }, 'cli');
+    const check = report.checks.find((c) => c.id === 'config.defaultModel');
+    expect(check?.status).toBe('fail');
+    expect(check?.fix?.command).toMatch(/^pied config set --machine defaultModel /);
+    expect(check?.fix?.automatable).toBe(false);
+  });
+
+  /** What ran, not what was asked for — the only place that answer exists. */
+  it('records the model the provider actually resolved', async () => {
+    process.env['PIED_FAKE_SCRIPT_ORCHESTRATOR'] = JSON.stringify([
+      { kind: 'session', providerSessionId: 'orch-model', model: 'fake-model-resolved' },
+      { kind: 'done' },
+    ]);
+    const rt = await boot();
+    const { agentId } = await rt.bus.execute({ type: 'plan.request', request: 'go' }, 'cli');
+
+    const seen = await waitFor(
+      () => rt.engine.status(),
+      (s) => agentOf(s, agentId).model !== undefined,
+      'the resolved model to reach the snapshot',
+    );
+    expect(agentOf(seen, agentId).model).toBe('fake-model-resolved');
+    expect(
+      rt.engine
+        .events(0)
+        .some((e) => e.event.type === 'agent.session' && e.event.model === 'fake-model-resolved'),
+    ).toBe(true);
   });
 
   /**

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,6 +124,15 @@ describe('MCP cannot dispatch without human approval', () => {
     const branch = git(work, ['rev-parse', '--abbrev-ref', 'HEAD']);
     git(work, ['push', '-u', 'origin', branch]);
 
+    // The machine layer, so a test writing its own pied.config.json keeps the
+    // model. The engine refuses to start a session without one.
+    mkdirSync(home, { recursive: true });
+    writeFileSync(
+      join(home, 'config.json'),
+      JSON.stringify({ defaultProvider: 'fake', defaultModel: 'fake-model' }),
+      'utf8',
+    );
+
     sandbox = { base, work, home };
     process.env['PIED_HOME'] = home;
   });
@@ -238,7 +247,7 @@ describe('MCP cannot dispatch without human approval', () => {
     // Write config enabling direct dispatch
     writeFileSync(
       join(sandbox.work, 'pied.config.json'),
-      JSON.stringify({ mcp: { allowDirectDispatch: true } }),
+      JSON.stringify({ mcp: { allowDirectDispatch: true }, defaultProvider: 'fake', defaultModel: 'fake-model' }),
       'utf8',
     );
 
@@ -277,7 +286,7 @@ describe('MCP cannot dispatch without human approval', () => {
   it('MCP cannot approve publish even with dispatch opt-in', async () => {
     writeFileSync(
       join(sandbox.work, 'pied.config.json'),
-      JSON.stringify({ mcp: { allowDirectDispatch: true } }),
+      JSON.stringify({ mcp: { allowDirectDispatch: true }, defaultProvider: 'fake', defaultModel: 'fake-model' }),
       'utf8',
     );
 

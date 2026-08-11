@@ -55,10 +55,21 @@ describe('moving and picking', () => {
     expect(setupKey(waiting, '', { rightArrow: true })).toEqual({ kind: 'ignore' });
 
     const ready = withModels(waiting, ['sonnet', 'opus']);
-    expect(modelLabel(ready)).toBe('provider default');
-    expect(setupKey(ready, '', { rightArrow: true })).toMatchObject({ state: { model: 'sonnet' } });
+    // Lands on the first one rather than on a blank: "leave it to the provider"
+    // is not a default, it is the SDK picking a model nobody chose.
+    expect(modelLabel(ready)).toBe('sonnet');
+    expect(setupKey(ready, '', { rightArrow: true })).toMatchObject({ state: { model: 'opus' } });
     // Typing does nothing: it is a list, not a box.
     expect(setupKey(ready, 'x', {})).toEqual({ kind: 'ignore' });
+  });
+
+  it('will not save without a model, the way it will not save without a home', () => {
+    const noModel = withModels(state({ field: 'model' }), []);
+    expect(setupKey(noModel, '', { return: true })).toEqual({ kind: 'ignore' });
+    expect(modelLabel(noModel)).toBe('no provider advertised one');
+
+    const picked = withModels(state({ field: 'model' }), ['sonnet']);
+    expect(setupKey(picked, '', { return: true })).toMatchObject({ kind: 'save' });
   });
 
   it('keeps a model nothing lists, when one was already set', () => {
