@@ -5,6 +5,21 @@ gates anything that leaves the machine behind a human approval. If you are an AI
 working *on* Pied, read this first — several things here look like they could be
 simplified and cannot be.
 
+**`CLAUDE.md` and `AGENTS.md` are one document kept in two files, and an edit to
+one is an edit to both.** Agent tools disagree about the name — Claude Code reads
+`CLAUDE.md`, most of the others have settled on `AGENTS.md` — and none of them
+reads the other, so a note that lands on one side is invisible to half the agents
+working here. They drifted once, and the shape of the drift is the argument:
+`provider-claude`'s stdout tap — why the provider spawns the CLI itself, and what
+it does with a line that is not JSON — was written down on one side only, so one
+tool knew there was a seam there and the other would have read the SDK's own
+spawn as the whole story and simplified the tap away. The second cost is that a
+diverged pair has no identifiable original: the only reason it was safe to throw
+away the handful of lines that existed on one side alone was that somebody still
+remembered which side had been revised. So change one, change the other, in the
+same commit, and check it with `diff --strip-trailing-cr AGENTS.md CLAUDE.md` —
+it prints nothing when they agree.
+
 ## Setup, unattended
 
 ```sh
@@ -38,7 +53,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 256 tests, no network, no real model calls
+npm test                 # 481 tests, no network, no real model calls
 ```
 
 `npm run test:pty` is separate, and deliberately not part of `npm test`. It
@@ -227,6 +242,40 @@ packages/
   work that looks lost, and letting `#safeTransition` swallow the illegal
   transition would drop the one line saying where the session went. So it
   transitions where that is legal and logs where it is not.
+- **`findStaleAgents` compares changed files, and that is a proxy, not the
+  question.** After a publish every other unpublished agent is behind; file
+  intersection answers whether the merge will collide. They came apart on a real
+  fan-out: one agent removed a function's fallback, another was rewritten to
+  depend on it, in a different file. Nothing intersected, nobody was marked stale,
+  both passed their own `validateCommand`, both reached approval reading
+  "verified". Widening the trigger was refused — validations are serialised, so
+  five agents means 4+3+2+1 suites per round, and on the observed case a combined
+  build passed anyway. The core still rebases the overlap set itself; `pied rebase
+  <agentId>` spends one sync and one run where a person suspects coupling.
+- **`STALE_ABLE` records wider than the core acts, and `ALLOWED_TRANSITIONS` is
+  what decides the acting.** Every agent on that list is behind once somebody
+  publishes, and `staleBasis` says so on the card each of them ends at. Whether
+  the core also *moves the tree* is a different question: `findStaleAgents`
+  intersects the list with the states that can legally reach NEEDS_REBASE. One
+  test used to do both, and four of the six states could not reach it — so
+  `#safeTransition` skipped the hop in silence while `#rebase` synced anyway,
+  rebasing a worktree under a session that was mid-turn with nothing in the log
+  saying it would. ORPHANED got the edge it should have had; RUNNING,
+  BLOCKED_ON_USER and REVALIDATING did not, because a live session is writing that
+  tree and its turn ends in its own validation regardless. `pied rebase` refuses
+  them and says which of the two reasons applies.
+- **`NEEDS_REBASE` is calibrated for a VCS where publishing is submitting, and
+  `vcs-git` is not one.** `publish()` pushes `HEAD:refs/heads/pied/<slug>`;
+  `syncLatest()` rebases onto `origin/<baseBranch>`, which does not move until a
+  person merges the request. So the sync a publish triggers brings in none of the
+  work it is a response to — measured, not reasoned: `engine.integration.test.ts`
+  publishes one agent and rebases another, and the published file is still absent
+  from its tree. Under `vcs-p4` a submit moves the depot and the same loop is
+  exactly right. Fixing it means `syncLatest` reporting whether the base advanced,
+  which is a `WorkspaceProvider` change and so breaking for every plugin — so what
+  went in instead is a narrower claim: `staleBasis` says a check ran *before* work
+  landed and *whether a sync came after*, never that a tree contains anything. An
+  empty `staleBasis` means "checked after the last sync".
 - **A message the daemon died holding is delivered by the re-attach.** Durability
   only means something if something recovers it; `#reattach` used to start the
   pump and stop, so a queued message survived the restart, stayed visible, and was
@@ -245,6 +294,37 @@ packages/
   `discard` reported success and left the worktree behind. `#workspaceFor`
   re-acquires by task id — `WorkspaceProvider.acquire` is re-entrant for exactly
   this reason.
+- **`daemon.stop` is not a `humanGate` and is still closed to MCP.** A gate here
+  marks the irreversible and the outward-facing — a publish, a discard, an
+  extension sending something off the machine — and a stop is none of them:
+  invariant 3 keeps every lease, and a restart re-attaches whatever the provider
+  can resume. What it spends is turns, which is the currency `agent.park` and
+  `agent.resume` spend, and those are `humanGate: false` with `mcp` simply absent
+  from `origins`. So it follows park's row rather than discard's, for park's
+  reason at a larger size: a stop ends every live session at once, including
+  agents an external AI has never heard of. There is deliberately no
+  `configGated` entry, because the surface that would opt in is the one it is
+  closed to. The old `config.stale` fix said an interrupted agent "surfaces as
+  ORPHANED", which is only true where resume is unavailable — `provider-claude`
+  declares `resume: true` and `#recoverAgents` re-attaches it, re-sending the
+  task. The turn is lost either way; the work never is.
+- **What a stop would interrupt is read from memory, never from a state.**
+  `#sessions` and `#midFlight`, not PROVISIONING and PUBLISHING. Those states are
+  durable, and PUBLISHING is absent from `#recoverAgents`'s `revivable` and has no
+  ORPHANED edge — so a process killed mid-push leaves one set for good, and
+  `stopPlan` reading it would refuse for ever over a push that ended when the
+  process holding it did. `doctor`'s `config.stale` fix names `pied stop` and is
+  `automatable: true`, so that is not a stale message: it is a command that can
+  never succeed, which is the non-terminating loop the fix contract exists to
+  prevent. Same rule as `#workspaces` being a cache — what is happening now is a
+  fact about this process, not about the log.
+- **`STOP_GRACE_MS` is a delay and cannot be an `await`.** `daemon.stop` answers
+  over the socket `Daemon.stop` terminates, and `ws.send` only queues into it, so
+  a handler that winds down inline replies by disconnecting. `DaemonClient` also
+  settles whatever is waiting when the socket closes, from the other end — which
+  is why the TUI's fire-and-forget `execute` calls need their `.catch`: an
+  unhandled rejection there would take the terminal down at the moment it should
+  be drawing "the daemon went away".
 - **`engine.ts` never re-validates transitions on replay.** Validation happens
   once, at write time. Re-checking during replay would make an old log
   un-replayable the day a rule changes.
@@ -364,6 +444,17 @@ packages/
   first-run screen nor the composer offers a text box — a model outside the
   list goes in with `pied config set --machine defaultModel <name>`, and one
   already set that way stays selectable.
+- **`PLAN_SCHEMA` and `pied propose --file` are two shapes and stay that way.**
+  The first is a *model's* answer, and it carries no `taskId`, `provider` or
+  `model` because the core fills those in — choosing a provider or a model is
+  choosing what the work costs, and `codex` carries `guard: 'none'`, so that is
+  not a decision to take from a reply. The second is a *person's* complete plan
+  and names all four. Unifying them would hand one of those choices to whichever
+  side did not have it. The bug was never that both existed; it was that nothing
+  said so and nothing checked either — `--file` cast `JSON.parse` to `TaskSpec[]`,
+  and `{}` and `{"tasks":[{}]}` both reported "proposed". Validation lives in
+  `Engine.proposePlan` as well as the CLI, because MCP's `plan_propose` declares
+  `tasks` as an array and nothing about what is in one.
 - **The first-run questions live in the TUI, not in a new command.** The CLI's
   "every command is non-interactive except `pied tui`" survives a setup wizard
   only if the wizard is inside the exception. Everything it writes is also
@@ -391,6 +482,18 @@ packages/
   whether a daemon is up is answered by asking it and by nothing else, because a
   pid or a live flag in that file is a cache that goes stale the first time a
   process is killed.
+- **The VCS check for a work command exists twice, in the engine and in the CLI.**
+  `Engine.#requireClaimedProject` is the one that matters and the one that covers
+  the browser and MCP. The CLI's copy runs before `resolvePort`, and that is the
+  whole point: claiming a port *is* how a directory becomes a project, so by the
+  time a daemon can answer the question it has already registered the folder,
+  taken a number and written `.pied/pied.sqlite` into it. One `pied propose` in a
+  scratch directory did exactly that, and `pied reject-plan <id>` back in the
+  repository then answered `no plan`. Deleting either one leaves half the failure.
+  Only `plan`, `propose` and `dispatch` are refused: `doctor` is what the error
+  points at, and a command naming work that already exists — `approve`, `discard`,
+  `diff`, `resume` — must keep working in a directory whose plugin stopped
+  claiming it, which a moved `plugins.git.worktreeRoot` is.
 - **`pied tui` holds one client per project; the core never learns there is more
   than one.** The cross-project view is assembled in the terminal. Teaching the
   daemon about several projects would mean a projectId on every event or a log
@@ -498,6 +601,16 @@ packages/
   what a mouse and a keyboard can each do with it — the browser draws every open
   gate because it can click any of them, the terminal draws the selected one
   because it has one cursor.
+- **`pied status` hides three states, and `TERMINAL_STATES` is the wrong list.**
+  PUBLISHED, COMPLETED and DISCARDED are finished and hold nothing. FAILED is
+  terminal too and is exactly the signal the filter exists to stop burying: it may
+  still hold a workspace lease, and the only way out of it is a person deciding.
+  IDLE stays as well, although it reads as residue — it is a live session, and it
+  is the conversation the next `pied plan` continues rather than replaces, so
+  hiding it makes "am I carrying on or starting over" unanswerable from the
+  default view. `--json` is filtered too, since a script stripping discarded
+  agents by hand was the complaint; the shape is unchanged and `hiddenAgents` is
+  additive.
 - **The browser keeps the last `MAX_LINES` of conversation and says how many it
   dropped.** A bound put in before it is needed rather than after a measured
   slowdown: 650 lines of *conversation* — where this repository's log stood after
@@ -551,6 +664,16 @@ packages/
 - **`workspace.setup` has no default.** Guessing either burns minutes per
   dispatch or does nothing useful; `doctor` detects the gap from a lockfile and
   warns, which is the same detect-don't-guess rule as `automatable: false`.
+- **A missing secret is a doctor check with no `fix`, and there is no command that
+  would be one.** `SecretStore.get` reads `process.env` and nothing else, so
+  `pied config set` has no path for a secret — a check that printed
+  `secrets.SLACK_BOT_TOKEN` handed out `unknown setting`. Nor is there a portable
+  line to print instead: `set NAME=v` is cmd's, git-bash reads it as positional
+  parameters, PowerShell will not parse the `<`, and the same shape already cost
+  this repository a corrupted `info/exclude` (`appendLineCommand`). So the detail
+  carries the whole answer, including the part no shell fixes: the value is read
+  from the environment of the *process running Pied*, and a process already up
+  keeps the environment it started with.
 - **`plugins.git.worktreeRoot` cannot be changed while an agent holds a
   workspace.** `acquire` looks for a worktree where the *current* root would put
   one, so a moved root sends a held task down the fresh branch, where
@@ -625,18 +748,19 @@ Rules:
 ./pied approve-plan <planId>           approve the plan and dispatch its agents
 ./pied reject-plan <planId> ["why"]    dismiss a proposal
 ./pied doctor [--json]                 diagnose; works with no daemon running
-./pied schema config|events|protocol|plugin
+./pied schema config|events|protocol|plugin|task
 ./pied install [--dir D]               put `pied` on PATH, pointing at this checkout
 ./pied uninstall [--dir D]             take it off again
 ./pied plugin list [--json]
 ./pied project list [--json]           every project this machine knows, and its port
 ./pied project forget [dir]            drop one; its event log stays where it is
 ./pied daemon [--port N]               foreground; other commands auto-start it
+./pied stop [--force]                  stop the daemon; the next command starts one
 ./pied mcp                             MCP server on stdio (for AI clients)
 ./pied tui                             the dashboard in this terminal
 ./pied open                            browser
-./pied status [--json]
-./pied events [--since N] [--json]     one-shot dump
+./pied status [--all] [--json]
+./pied events [--since N] [--agent ID] [--json]
 ./pied attach [--since N]              stream (runs until killed)
 ./pied dispatch --task "..." [--title T] [--provider P] [--model M] [--validate CMD]
 ./pied propose --file plan.json        hand-written multi-task plan
@@ -644,6 +768,7 @@ Rules:
 ./pied allow|deny <agentId> <requestId>
 ./pied diff <agentId> [file]
 ./pied approve <agentId>               approves the publish
+./pied rebase <agentId>                sync onto the base branch and re-run the check
 ./pied confirm|reject <approvalId>     decides an extension's outbound action
 ./pied park <agentId>                   stop it, keep the workspace, resume later
 ./pied resume <agentId>                 pick a parked agent back up

@@ -5,6 +5,21 @@ gates anything that leaves the machine behind a human approval. If you are an AI
 working *on* Pied, read this first — several things here look like they could be
 simplified and cannot be.
 
+**`CLAUDE.md` and `AGENTS.md` are one document kept in two files, and an edit to
+one is an edit to both.** Agent tools disagree about the name — Claude Code reads
+`CLAUDE.md`, most of the others have settled on `AGENTS.md` — and none of them
+reads the other, so a note that lands on one side is invisible to half the agents
+working here. They drifted once, and the shape of the drift is the argument:
+`provider-claude`'s stdout tap — why the provider spawns the CLI itself, and what
+it does with a line that is not JSON — was written down on one side only, so one
+tool knew there was a seam there and the other would have read the SDK's own
+spawn as the whole story and simplified the tap away. The second cost is that a
+diverged pair has no identifiable original: the only reason it was safe to throw
+away the handful of lines that existed on one side alone was that somebody still
+remembered which side had been revised. So change one, change the other, in the
+same commit, and check it with `diff --strip-trailing-cr AGENTS.md CLAUDE.md` —
+it prints nothing when they agree.
+
 ## Setup, unattended
 
 ```sh
@@ -38,7 +53,7 @@ wait; do not run it on their behalf. That flag is the boundary of unattended
 setup.
 
 ```sh
-npm test                 # 256 tests, no network, no real model calls
+npm test                 # 481 tests, no network, no real model calls
 ```
 
 `npm run test:pty` is separate, and deliberately not part of `npm test`. It
@@ -202,11 +217,114 @@ packages/
   nobody chose that; reusing it for a deliberate stop would make the log claim
   an accident. `Engine.park` refuses when the provider cannot resume, because a
   parked agent that can never re-attach is a discard wearing a friendlier name.
+- **`IDLE` is a fourth thing again: a live session with nothing pending.** The
+  conversational orchestrator rests there. Not `BLOCKED_ON_USER` — every surface
+  draws that as a question waiting to be answered (`theme.ts` gives it `?` and
+  the needs-you tone), and there is no requestId here, so the log would be
+  claiming a question exists. Not `COMPLETED`, which is terminal and holds no
+  session. Absent from `PARKABLE` on purpose: park means "the lease is held and
+  the work is intact", and the only agent that idles has no workspace and no work
+  on disk. Present in `#recoverAgents`'s `revivable`, because leaving it out
+  orphans the conversation on every restart — which is the behaviour the state
+  was added to end.
+- **A session is removed from `#sessions` *before* it is closed.** Closing ends
+  the event stream, `#pump` reaches the end of it, and `#onStreamEnd` has to
+  decide whether that was deliberate — the only thing it can go on is whether
+  this is still the session on record. The other order leaves a window where
+  `park`'s own close looks exactly like a provider dying: measured, not
+  theorised, the agent went ORPHANED inside `park` and the PARKED transition that
+  followed was rejected as illegal. `#closeSession` is the one way to do it.
+- **`#onStreamEnd` asks the transition table whether ORPHANED is even the right
+  answer.** `AWAITING_APPROVAL`, `READY_FOR_REVIEW` and `NEEDS_REBASE` have no
+  ORPHANED edge, and that is information rather than an omission: at those points
+  nothing is waiting on the session — the work is on disk and publishing is the
+  core's own git call. Forcing it through would demote work that is ready into
+  work that looks lost, and letting `#safeTransition` swallow the illegal
+  transition would drop the one line saying where the session went. So it
+  transitions where that is legal and logs where it is not.
+- **`findStaleAgents` compares changed files, and that is a proxy, not the
+  question.** After a publish every other unpublished agent is behind; file
+  intersection answers whether the merge will collide. They came apart on a real
+  fan-out: one agent removed a function's fallback, another was rewritten to
+  depend on it, in a different file. Nothing intersected, nobody was marked stale,
+  both passed their own `validateCommand`, both reached approval reading
+  "verified". Widening the trigger was refused — validations are serialised, so
+  five agents means 4+3+2+1 suites per round, and on the observed case a combined
+  build passed anyway. The core still rebases the overlap set itself; `pied rebase
+  <agentId>` spends one sync and one run where a person suspects coupling.
+- **`STALE_ABLE` records wider than the core acts, and `ALLOWED_TRANSITIONS` is
+  what decides the acting.** Every agent on that list is behind once somebody
+  publishes, and `staleBasis` says so on the card each of them ends at. Whether
+  the core also *moves the tree* is a different question: `findStaleAgents`
+  intersects the list with the states that can legally reach NEEDS_REBASE. One
+  test used to do both, and four of the six states could not reach it — so
+  `#safeTransition` skipped the hop in silence while `#rebase` synced anyway,
+  rebasing a worktree under a session that was mid-turn with nothing in the log
+  saying it would. ORPHANED got the edge it should have had; RUNNING,
+  BLOCKED_ON_USER and REVALIDATING did not, because a live session is writing that
+  tree and its turn ends in its own validation regardless. `pied rebase` refuses
+  them and says which of the two reasons applies.
+- **`NEEDS_REBASE` is calibrated for a VCS where publishing is submitting, and
+  `vcs-git` is not one.** `publish()` pushes `HEAD:refs/heads/pied/<slug>`;
+  `syncLatest()` rebases onto `origin/<baseBranch>`, which does not move until a
+  person merges the request. So the sync a publish triggers brings in none of the
+  work it is a response to — measured, not reasoned: `engine.integration.test.ts`
+  publishes one agent and rebases another, and the published file is still absent
+  from its tree. Under `vcs-p4` a submit moves the depot and the same loop is
+  exactly right. Fixing it means `syncLatest` reporting whether the base advanced,
+  which is a `WorkspaceProvider` change and so breaking for every plugin — so what
+  went in instead is a narrower claim: `staleBasis` says a check ran *before* work
+  landed and *whether a sync came after*, never that a tree contains anything. An
+  empty `staleBasis` means "checked after the last sync".
+- **A message the daemon died holding is delivered by the re-attach.** Durability
+  only means something if something recovers it; `#reattach` used to start the
+  pump and stop, so a queued message survived the restart, stayed visible, and was
+  never handed over. That is the whole point of writing it down, so the recovery
+  path is where it gets paid.
+- **`provider-claude` emits `done` per turn and never at stream end.** `done`
+  ends a *turn*; the stream ending means the session is over. It used to push one
+  more after its `for await` loop, which in streaming-input mode can only run
+  when the session is already gone — so a conversation would have seen a
+  duplicate turn completion, and a mid-turn SDK death would have been reported as
+  a turn that finished. `plugin-api` says so now; the comment there claimed the
+  stream ends after `done`, which stopped being true as soon as post-validation
+  retries worked.
 - **`#workspaces` is a cache and the projection is the record.** Reading only
   the map made a restarted daemon unable to find a lease it still held, so
   `discard` reported success and left the worktree behind. `#workspaceFor`
   re-acquires by task id — `WorkspaceProvider.acquire` is re-entrant for exactly
   this reason.
+- **`daemon.stop` is not a `humanGate` and is still closed to MCP.** A gate here
+  marks the irreversible and the outward-facing — a publish, a discard, an
+  extension sending something off the machine — and a stop is none of them:
+  invariant 3 keeps every lease, and a restart re-attaches whatever the provider
+  can resume. What it spends is turns, which is the currency `agent.park` and
+  `agent.resume` spend, and those are `humanGate: false` with `mcp` simply absent
+  from `origins`. So it follows park's row rather than discard's, for park's
+  reason at a larger size: a stop ends every live session at once, including
+  agents an external AI has never heard of. There is deliberately no
+  `configGated` entry, because the surface that would opt in is the one it is
+  closed to. The old `config.stale` fix said an interrupted agent "surfaces as
+  ORPHANED", which is only true where resume is unavailable — `provider-claude`
+  declares `resume: true` and `#recoverAgents` re-attaches it, re-sending the
+  task. The turn is lost either way; the work never is.
+- **What a stop would interrupt is read from memory, never from a state.**
+  `#sessions` and `#midFlight`, not PROVISIONING and PUBLISHING. Those states are
+  durable, and PUBLISHING is absent from `#recoverAgents`'s `revivable` and has no
+  ORPHANED edge — so a process killed mid-push leaves one set for good, and
+  `stopPlan` reading it would refuse for ever over a push that ended when the
+  process holding it did. `doctor`'s `config.stale` fix names `pied stop` and is
+  `automatable: true`, so that is not a stale message: it is a command that can
+  never succeed, which is the non-terminating loop the fix contract exists to
+  prevent. Same rule as `#workspaces` being a cache — what is happening now is a
+  fact about this process, not about the log.
+- **`STOP_GRACE_MS` is a delay and cannot be an `await`.** `daemon.stop` answers
+  over the socket `Daemon.stop` terminates, and `ws.send` only queues into it, so
+  a handler that winds down inline replies by disconnecting. `DaemonClient` also
+  settles whatever is waiting when the socket closes, from the other end — which
+  is why the TUI's fire-and-forget `execute` calls need their `.catch`: an
+  unhandled rejection there would take the terminal down at the moment it should
+  be drawing "the daemon went away".
 - **`engine.ts` never re-validates transitions on replay.** Validation happens
   once, at write time. Re-checking during replay would make an old log
   un-replayable the day a rule changes.
@@ -234,6 +352,45 @@ packages/
   answers "unknown", and being unable to check is not evidence of a problem.
   `probe()` used to claim authentication could not be checked without spending
   a request, which stopped being true when the CLI grew the subcommand.
+- **`provider-claude` spawns the CLI itself, and the only reason is that
+  something has to be watching stdout.** The SDK parses every stdout line as
+  stream-json and throws the `JSON.parse` SyntaxError straight through the
+  caller's `for await`, so one plain sentence on that pipe killed an agent with
+  `Unexpected token 'C', "Claude con"... is not valid JSON` and nothing else —
+  Node truncates the snippet to ten characters and the line itself existed
+  nowhere, so nobody could say afterwards what the CLI had been trying to tell
+  us. There is no stdout callback and no pluggable transport, so
+  `spawnClaudeCodeProcess` is the seam and `spawn.ts` owns it: stdout goes
+  through a tap on its way to the SDK. Two things move as a consequence —
+  stderr is wired there rather than through `options.stderr`, which a custom
+  spawn makes dead, and the SDK's `existsSync` pre-flight is gone, which is
+  affordable only because nothing here sets `pathToClaudeCodeExecutable` and
+  `probe()` reports a missing CLI before a dispatch anyway.
+- **Only the lines stream-json would reject are kept, and they go to the daemon
+  log rather than the event log.** Every assistant message, tool input and tool
+  result on that stream is a JSON object, so skipping lines that start with `{`
+  excludes the conversation — the part that can carry a token the agent happened
+  to read — by construction rather than by a pattern. There is no redactor on
+  purpose: a hand-written `sk-…|ghp_…|bearer` matcher misses most real secrets
+  while looking like a boundary. Bounded at 2000 from the end, the same shape as
+  the core's `tail` on a failed validation, and `tail` is copied into the plugin
+  because `@pied/plugin-api` is the only thing a plugin may import.
+- **A parse failure while a session is *starting* is reopened twice; one past
+  that is not.** Measured, not theorised: five agents dispatched at once, one
+  died on the first line of stdout, and re-dispatching the identical task
+  straight afterwards worked — a transient contaminant on a stream that is only
+  read once cost a whole agent. The budget is `MAX_VALIDATION_RETRIES`'s two, and
+  running out still ends in FAILED, because a silent success would be worse than
+  a bad answer. The line is the session id: emitting `session` is what makes the
+  provider's id durable and re-attachable, so a new CLI process after that would
+  leave the log naming a session that no longer exists and a restart re-attaching
+  to the wrong one. Before it, nothing is claimed and nothing has been shown, so
+  the task is simply asked again — which is why the outbox exists, and why it is
+  cleared on `init`. A reopen is invisible to the core (there is no state for it
+  and `AgentEvent` has no way to mention one) and loud in the daemon log, which
+  is the whole trade: a retry that left no trace would be its own blind spot.
+  The diagnostic is written on *every* parse failure, retried or not, because
+  "what did it actually print" has to be answerable either way.
 - **A running process does not pick up a rebuild, and now says so.** The TUI
   watches the mtime of its own entry, and the daemon reports `startedAt` on
   `/health`; either being older than the build on disk puts one line at the
@@ -257,6 +414,29 @@ packages/
   a project that disagrees wins — the same direction the plugin search path
   resolves in. `pied config set --machine` writes the middle one, and warnings
   say which layer a bad value came from.
+- **A session never starts without a model, and the engine refuses rather than
+  letting the provider pick.** Passing no model reads like "the sensible default"
+  and is not one: measured on `provider-claude`, the SDK resolves
+  `claude-opus-4-5-20251101` regardless of `~/.claude/settings.json`, regardless
+  of `settingSources`, and regardless of which model is newest. Twenty agents on
+  one machine ran that way and nobody knew until the usage report. `#modelFor` is
+  the single place it resolves — `spec.model ?? config.defaultModel`, or an
+  `EngineError` naming the command that fixes it. It will not guess the first
+  entry a provider advertises, because choosing a model is choosing what it costs.
+  Checked *before* anything is written (`approvePlan`, `requestPlan`): `#startAgent`
+  is fire-and-forget, so the alternative was five agents that all fail. `doctor`
+  reports the same gap as a **fail** for a headless setup, and the first-run screen
+  has no "provider default" entry for the model — effort keeps its blank, because
+  an unset effort costs nothing.
+- **`agent.review.model` and `agent.screen.model` fall back to `defaultModel`.**
+  They used to fall through to the provider's pick, which made the reviewer — on
+  by default, one session per validated turn — the quietest way to spend money
+  here.
+- **`agent.session` carries the model the provider actually resolved.** `spec.model`
+  is what was asked for; this is what ran, and when nothing was asked for it is the
+  only place the answer exists. The SDK reports it on `init` and `provider-claude`
+  used to drop it, so the log could not name the model that had been billed —
+  finding out took an experiment after the fact.
 - **Model is a picker, and the list comes from the providers.** `probe()` is
   where a provider advertises what it can run, so the UI asks for that list
   rather than carrying a copy that is wrong the first time a provider adds a
@@ -264,6 +444,17 @@ packages/
   first-run screen nor the composer offers a text box — a model outside the
   list goes in with `pied config set --machine defaultModel <name>`, and one
   already set that way stays selectable.
+- **`PLAN_SCHEMA` and `pied propose --file` are two shapes and stay that way.**
+  The first is a *model's* answer, and it carries no `taskId`, `provider` or
+  `model` because the core fills those in — choosing a provider or a model is
+  choosing what the work costs, and `codex` carries `guard: 'none'`, so that is
+  not a decision to take from a reply. The second is a *person's* complete plan
+  and names all four. Unifying them would hand one of those choices to whichever
+  side did not have it. The bug was never that both existed; it was that nothing
+  said so and nothing checked either — `--file` cast `JSON.parse` to `TaskSpec[]`,
+  and `{}` and `{"tasks":[{}]}` both reported "proposed". Validation lives in
+  `Engine.proposePlan` as well as the CLI, because MCP's `plan_propose` declares
+  `tasks` as an array and nothing about what is in one.
 - **The first-run questions live in the TUI, not in a new command.** The CLI's
   "every command is non-interactive except `pied tui`" survives a setup wizard
   only if the wizard is inside the exception. Everything it writes is also
@@ -291,6 +482,18 @@ packages/
   whether a daemon is up is answered by asking it and by nothing else, because a
   pid or a live flag in that file is a cache that goes stale the first time a
   process is killed.
+- **The VCS check for a work command exists twice, in the engine and in the CLI.**
+  `Engine.#requireClaimedProject` is the one that matters and the one that covers
+  the browser and MCP. The CLI's copy runs before `resolvePort`, and that is the
+  whole point: claiming a port *is* how a directory becomes a project, so by the
+  time a daemon can answer the question it has already registered the folder,
+  taken a number and written `.pied/pied.sqlite` into it. One `pied propose` in a
+  scratch directory did exactly that, and `pied reject-plan <id>` back in the
+  repository then answered `no plan`. Deleting either one leaves half the failure.
+  Only `plan`, `propose` and `dispatch` are refused: `doctor` is what the error
+  points at, and a command naming work that already exists — `approve`, `discard`,
+  `diff`, `resume` — must keep working in a directory whose plugin stopped
+  claiming it, which a moved `plugins.git.worktreeRoot` is.
 - **`pied tui` holds one client per project; the core never learns there is more
   than one.** The cross-project view is assembled in the terminal. Teaching the
   daemon about several projects would mean a projectId on every event or a log
@@ -328,6 +531,33 @@ packages/
   `/agents`. Four agents at once stay legible because most of what they do is
   not worth a line. Gate cards come from the snapshot and never from history,
   so an answered question leaves no dead card with live keys on it.
+- **A dispatched worker is drawn as `⏺ Task(…)` with `⎿ …` under it, and
+  attributed to whoever's plan called it.** Borrowed from Claude Code's subagent
+  lines on purpose: it is the same relationship — something was called, it worked
+  out of sight, one line came back. The old text was `dispatched` next to the
+  worker's own name, which said who was working and never that the orchestrator
+  was what called it. A `pied dispatch` is attributed to the user instead, because
+  it was. Only `OUTCOME` states get the result glyph: an orphan or a rebase is
+  still going, and a discard is what a person decided about the task rather than
+  what the task came back with.
+- **`/agents` is two panes, like the directory browser.** A list of names and
+  states answers "which agents exist" and nothing about what any of them is
+  doing, so the only way to find out was to open each one — four round trips to
+  answer one question with four agents running. The right pane is the highlighted
+  agent's own situation, in the same place the browser puts the contents of the
+  folder under the cursor, and `agentSummary` is the one line at the top of it:
+  the tool it is running now versus the last one it ran, which is the difference
+  between working and hung. Arrows split by axis there (`↑↓` move, `→` steps in,
+  `←` comes out) because that is what two panes and a cursor mean everywhere
+  else. The state name comes back into the row below the width threshold, where
+  there is no pane to carry it — a glyph is enough beside the full story and not
+  enough alone. The pane is built as a flat array and clipped to the exact
+  height, because its natural height is an agent's whole history and ink answers
+  an overflowing box by dropping its top row.
+- **One `listCursor` drives two lists, so it is clamped where it is read.** It
+  used to be clamped once, to the project count, and then handed to the agent
+  list as well: with one project registered, the agent cursor could not move at
+  all. Neither list may clamp on the other's length.
 - **A gate card is pinned under its own divider, not scrolled with the feed.**
   Inline, the one thing on screen that needed a decision looked exactly like
   everything the agents happened to say, and scrolled off as they said more.
@@ -361,6 +591,68 @@ packages/
   Two switches over `DomainEvent` means the next event type appears in one
   surface and silently vanishes from the other. It returns a semantic category;
   the web maps it to a CSS class and the TUI to a colour.
+- **`feed.ts` is in `@pied/shared` for the same reason, and that is why the
+  browser is a conversation too.** `buildFeed`, `agentSummary` and `describeTool`
+  are all switches over `DomainEvent`; while they lived in `packages/tui` the web
+  had its own answer — a rail of tabs and a log per agent, the dashboard the
+  terminal had already replaced for answering "what is the state of everything"
+  and nothing about what to do next. Both surfaces now render one model: the same
+  conversation, the same gates, the same `⏺ Task(…)` line. What differs is only
+  what a mouse and a keyboard can each do with it — the browser draws every open
+  gate because it can click any of them, the terminal draws the selected one
+  because it has one cursor.
+- **`pied status` hides three states, and `TERMINAL_STATES` is the wrong list.**
+  PUBLISHED, COMPLETED and DISCARDED are finished and hold nothing. FAILED is
+  terminal too and is exactly the signal the filter exists to stop burying: it may
+  still hold a workspace lease, and the only way out of it is a person deciding.
+  IDLE stays as well, although it reads as residue — it is a live session, and it
+  is the conversation the next `pied plan` continues rather than replaces, so
+  hiding it makes "am I carrying on or starting over" unanswerable from the
+  default view. `--json` is filtered too, since a script stripping discarded
+  agents by hand was the complaint; the shape is unchanged and `hiddenAgents` is
+  additive.
+- **The browser keeps the last `MAX_LINES` of conversation and says how many it
+  dropped.** A bound put in before it is needed rather than after a measured
+  slowdown: 650 lines of *conversation* — where this repository's log stood after
+  a fortnight — render fine, and an event log only ever grows, so the number that
+  does not is the one worth choosing deliberately. The count and `pied events` are
+  printed rather than the beginning being quietly cut, because a feed that
+  silently starts in the middle looks like one that was always that short.
+- **The web palette is six accents with one meaning each, and the horizon is a
+  status indicator.** aqua is the machine working, palm is it ended well, amber is
+  your turn, coral is it went wrong, haze is background fact, cream is speech —
+  and nothing borrows another's. `--rose` is the seventh and is never applied to
+  anything: it exists so the sky has a band between the amber and the deep blue,
+  which is what stops a gradient from reading as a fade. The horizon under the
+  header turns from sea to sunset when anything is waiting on a person, which is
+  the one question the page exists to answer; the count is in the header as text
+  as well, because a line of colour cannot be the only place it lives.
+- **The browser is the terminal, in the browser. The palette is the only thing
+  that is not.** One monospace grid, the author column at the terminal's own
+  `AUTHOR_WIDTH` (`14ch`, so the two line up at the same place), rules drawn in
+  `─`, `STATE_LOOK`'s glyphs, buttons that are words in brackets which invert on
+  hover the way a terminal selection does, key hints along the bottom, and
+  overlays that replace the screen rather than floating over a dimmed one. No
+  cards, no corner radii, no shadows. Someone who knows `pied tui` already knows
+  the page, and the two can be checked against each other by looking.
+  Two earlier attempts got this backwards and are worth not repeating: a dark navy
+  page with accent colours (a 2020s dark theme wearing the palette), and then a
+  sunset filling the background behind web cards (the same page, better lit).
+  City pop is in the colour and nowhere else — the rules carry an evening-sky
+  gradient through `background-clip: text` on the `─` glyphs themselves, and the
+  background holds only a trace of sunset at the bottom edge, because a console
+  is very nearly one flat colour.
+- **`STATE_LOOK` is in `@pied/shared`.** The browser used to draw a coloured dot
+  where the terminal drew a glyph, so one state had two appearances that could not
+  be checked against each other — and a dot cannot say which of `?` and `!` it is
+  standing in for. `StateTone` is the semantic category each surface maps to its
+  own colour; it is deliberately a different type from a feed entry's `Tone`,
+  which answers a different question about a different thing.
+- **The feed renders `**bold**` and `` `code` `` and nothing else.** Models answer
+  in markdown, so leaving it raw put `**like this**` in the middle of a sentence
+  somebody was reading. A parser is a dependency and a sanitising problem for two
+  syntaxes; the regex handles the two that turn up, and because it emits no links,
+  images or HTML there is nothing to inject through.
 - **An approval hands the tool back its original input.** `updatedInput` is what
   the tool runs with, not a patch over what it asked for — approving with `{}`
   runs `Bash` with no command. `provider-claude/src/permissions.ts` is a separate
@@ -372,6 +664,16 @@ packages/
 - **`workspace.setup` has no default.** Guessing either burns minutes per
   dispatch or does nothing useful; `doctor` detects the gap from a lockfile and
   warns, which is the same detect-don't-guess rule as `automatable: false`.
+- **A missing secret is a doctor check with no `fix`, and there is no command that
+  would be one.** `SecretStore.get` reads `process.env` and nothing else, so
+  `pied config set` has no path for a secret — a check that printed
+  `secrets.SLACK_BOT_TOKEN` handed out `unknown setting`. Nor is there a portable
+  line to print instead: `set NAME=v` is cmd's, git-bash reads it as positional
+  parameters, PowerShell will not parse the `<`, and the same shape already cost
+  this repository a corrupted `info/exclude` (`appendLineCommand`). So the detail
+  carries the whole answer, including the part no shell fixes: the value is read
+  from the environment of the *process running Pied*, and a process already up
+  keeps the environment it started with.
 - **`plugins.git.worktreeRoot` cannot be changed while an agent holds a
   workspace.** `acquire` looks for a worktree where the *current* root would put
   one, so a moved root sends a held task down the fresh branch, where
@@ -446,18 +748,19 @@ Rules:
 ./pied approve-plan <planId>           approve the plan and dispatch its agents
 ./pied reject-plan <planId> ["why"]    dismiss a proposal
 ./pied doctor [--json]                 diagnose; works with no daemon running
-./pied schema config|events|protocol|plugin
+./pied schema config|events|protocol|plugin|task
 ./pied install [--dir D]               put `pied` on PATH, pointing at this checkout
 ./pied uninstall [--dir D]             take it off again
 ./pied plugin list [--json]
 ./pied project list [--json]           every project this machine knows, and its port
 ./pied project forget [dir]            drop one; its event log stays where it is
 ./pied daemon [--port N]               foreground; other commands auto-start it
+./pied stop [--force]                  stop the daemon; the next command starts one
 ./pied mcp                             MCP server on stdio (for AI clients)
 ./pied tui                             the dashboard in this terminal
 ./pied open                            browser
-./pied status [--json]
-./pied events [--since N] [--json]     one-shot dump
+./pied status [--all] [--json]
+./pied events [--since N] [--agent ID] [--json]
 ./pied attach [--since N]              stream (runs until killed)
 ./pied dispatch --task "..." [--title T] [--provider P] [--model M] [--validate CMD]
 ./pied propose --file plan.json        hand-written multi-task plan
@@ -465,6 +768,7 @@ Rules:
 ./pied allow|deny <agentId> <requestId>
 ./pied diff <agentId> [file]
 ./pied approve <agentId>               approves the publish
+./pied rebase <agentId>                sync onto the base branch and re-run the check
 ./pied confirm|reject <approvalId>     decides an extension's outbound action
 ./pied park <agentId>                   stop it, keep the workspace, resume later
 ./pied resume <agentId>                 pick a parked agent back up
@@ -477,23 +781,50 @@ stdout carries payloads, stderr carries logs — `pied x --json | jq` is safe.
 ## The orchestrator
 
 It is not a separate mechanism — it is an ordinary agent session with three
-differences, which is why it needed no new UI, no new event types, and no
-provider-specific tool API:
+differences, which is why it needed no new UI and no provider-specific tool API:
 
 - **No workspace.** It runs in the real checkout, because planning against a
   worktree would mean reading a copy of the project instead of the project.
 - **Read-only guard** (`GuardPolicy.readOnly`). Since there is no isolation to
   fall back on, the mutating tools are refused by name — there is no `Bash`
   invocation clever enough to get around `Bash` not being available.
-- **An output schema** (`orchestrator/plan-schema.ts`). The plan comes back as
-  validated JSON rather than prose, so any provider that can honour a JSON
-  Schema can host it. `capabilities.structuredOutput` gates that.
+- **A way to hand a plan back**, which is one of two things depending on the
+  provider. See below.
 
 It proposes and stops. `plan.approve` is what creates agents, and MCP cannot
 call it — an external AI can suggest five agents but not start them.
 
 `parsePlan` throws on a malformed plan instead of skipping the bad task. Telling
 the user five agents are coming when four are is worse than failing.
+
+**One conversation per project, not one session per sentence.** Every
+`plan.request` used to open its own orchestrator, so the thing could not be
+corrected — only re-asked, with more words, by something that had never heard
+the first attempt; and a second message sent while the first was still being
+answered produced two sessions racing to propose two plans about one request.
+`requestPlan` now routes into the live session, `IDLE` is where it waits between
+turns, and `fresh: true` is how a person starts over. Nothing about the gate
+changed: it still only proposes.
+
+**A message that arrives mid-turn waits for the turn to end.** The provider
+would take it now — that is what `capabilities.steer` means — but a sentence
+dropped into the middle of a turn is not what a person typing is doing; they are
+saying the next thing. It is durable while it waits (`agent.messageQueued` →
+`agent.messageDelivered`) because an in-memory queue loses exactly the sentence
+somebody was waiting on, and it is visible while it waits because a message that
+will not be read for two minutes otherwise looks like one that was ignored.
+
+**Two routes to a plan, chosen by capability and never by provider id.** A
+provider with `customTools && steer` gets `propose_plan` as a tool
+(`orchestrator/plan-tool.ts`) and turns that may end in prose. Anything else
+keeps the original `outputSchema` route (`capabilities.structuredOutput`), which
+is one-shot and unchanged — `codex` is that shape, and dropping the schema route
+would have taken the orchestrator away from it entirely. The split exists
+because an output schema makes *every* turn a plan: asked "what does this
+package do", a schema-bound orchestrator has no legal answer, so it invents work
+or fails to match and dies. A malformed plan is refused identically on both
+routes; only the consequence differs, because on the tool route there is still a
+session that can be told.
 
 ## What is left
 
