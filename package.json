@@ -19,6 +19,7 @@
     "build": "tsc --build && npm run build -w @pied/web",
     "build:node": "tsc --build",
     "dev": "tsc --build --watch",
+    "dev:daemon": "node --watch packages/cli/dist/bin.js daemon",
     "clean": "tsc --build --clean",
     "typecheck": "tsc --build --force && npm run typecheck -w @pied/web",
     "test": "vitest run --exclude \"**/pty.test.ts\"",

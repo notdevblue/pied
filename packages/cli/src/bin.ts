@@ -10,6 +10,7 @@ import {
   PlanParseError,
   SCHEMA_NAMES,
   askDaemonConfig,
+  buildIsStale,
   configFields,
   configGet,
   configOrigins,
@@ -21,6 +22,7 @@ import {
   forgetProject,
   listProjects,
   loadConfig,
+  newestBuildMtime,
   parsePlanFile,
   resolvePort,
   runStandaloneDoctor,
@@ -46,6 +48,7 @@ import {
   renderConfigOrigin,
   renderDoctor,
   renderNotInEffect,
+  renderStaleBuild,
   renderStatus,
   renderStopped,
 } from './output.js';
@@ -680,6 +683,15 @@ async function main(argv: string[]): Promise<number> {
     if (asJson) emitJson({ ok: true, stopped: false, interrupted: [] });
     else emitLine('nothing to stop: no daemon is running for this project');
     return 0;
+  }
+
+  // The one place every daemon-talking command passes through, so the one place to
+  // catch a person driving a daemon that predates their last build. On stderr, and
+  // so past `--json | jq`; the TUI returned above and never reaches this, so its own
+  // staleness line stays the only word there.
+  const started = client.daemonStartedAt;
+  if (started !== undefined && buildIsStale(started, newestBuildMtime())) {
+    emitNote(renderStaleBuild(started, port));
   }
 
   try {

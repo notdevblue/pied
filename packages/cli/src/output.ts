@@ -107,6 +107,23 @@ export function renderNotInEffect(paths: readonly string[], live: LiveConfigStat
 }
 
 /**
+ * The daemon answering this command is older than the build on disk.
+ *
+ * The `config.stale` note's sibling, for code rather than configuration, and the
+ * one an unaware person actually meets: `pied doctor` presupposes suspicion, but
+ * this rides every ordinary command on stderr — where the rebuild-then-old-behaviour
+ * trap ("the feature was never added") gets caught by someone who never thought to
+ * look. On stderr so `--json | jq` stays clean.
+ */
+export function renderStaleBuild(startedAt: string, port: number): string {
+  return (
+    `stale build: the pied process on port ${port}, started ${startedAt}, booted before the build ` +
+    'on disk — it is running older code than `npm run build` last produced. Stop it with `pied stop`; ' +
+    'the next pied command starts a new one on the current build.'
+  );
+}
+
+/**
  * What a stop cost, said before the user has to ask.
  *
  * The lease is the part worth stating outright. Invariant 3 holds through a

@@ -5,6 +5,7 @@ import type { DoctorCheck, DoctorReport } from '@pied/plugin-api';
 import type { PiedConfig } from '../config.js';
 import { configFile, eventLogFile } from '../paths.js';
 import type { PluginRegistry } from '../plugins/registry.js';
+import { buildIsStale } from '../stalebuild.js';
 import type { LiveConfigState } from './daemon.js';
 
 /**
@@ -39,6 +40,17 @@ export interface DoctorDeps {
    * whether those two are still the same thing.
    */
   readonly live?: LiveConfigState;
+  /**
+   * The newest mtime across the daemon's own build outputs, from `newestBuildMtime()`.
+   *
+   * Injected rather than read here, the same shape as `live`: the caller is the
+   * process launched from the checkout and so the one that can find its dist, and
+   * absent means the build-staleness check is skipped — never that the build is
+   * current. The engine-internal `doctor()` passes neither this nor a `startedAt`,
+   * so the check simply does not appear there; the standalone path a person runs
+   * passes both.
+   */
+  readonly buildMtimeMs?: number;
 }
 
 const MIN_NODE_MAJOR = 22;
@@ -55,6 +67,13 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   // about the file and not about what the next dispatch will do.
   const stale = staleConfigCheck(deps);
   if (stale) checks.push(stale);
+
+  // The other way a running process serves what the disk has moved past: not the
+  // config it was started with but the *code*. A detached daemon holds its engine
+  // and plugins in memory, so `npm run build` reaches it only through a restart —
+  // and until this, only the TUI ever said so.
+  const staleBuild = staleBuildCheck(deps);
+  if (staleBuild) checks.push(staleBuild);
 
   for (const warning of deps.configWarnings ?? []) {
     checks.push({
@@ -394,6 +413,52 @@ function staleConfigCheck(deps: DoctorDeps): DoctorCheck | undefined {
       // on. It is `pied stop` and not `--force` on purpose — the refusal is what
       // keeps an unattended run from spending five agents' turns, and the decision
       // to pay that stays where a person can make it.
+      command: 'pied stop',
+      automatable: true,
+      reason:
+        'A restart ends every live session, and each loses the turn it was in — so this refuses while any is running, and `pied stop --force` is how that is chosen. No work is at risk either way: every workspace lease survives, and a restart re-attaches what the provider can resume and surfaces the rest as ORPHANED.',
+    },
+  };
+}
+
+/**
+ * A running daemon serving code the checkout has moved past.
+ *
+ * The same failure shape as `config.stale` and the same fix, for the build instead
+ * of the config: a **fail**, because `ok` is `every(status !== 'fail')` and an
+ * agent loops until `ok` — a warn would let the loop finish with the daemon still
+ * on the old engine. Absent, never a pass, whenever the answer is not knowable:
+ * no daemon answered (`live`/`startedAt` missing), or the build could not be read
+ * (`buildMtimeMs` unset or zero). Reporting a freshness that was not verified is
+ * the lie this check exists to catch, one step along.
+ */
+function staleBuildCheck(deps: DoctorDeps): DoctorCheck | undefined {
+  const live = deps.live;
+  if (!live || live.startedAt === undefined || !deps.buildMtimeMs || deps.buildMtimeMs <= 0) {
+    return undefined;
+  }
+
+  const where = live.port === undefined ? '' : ` on port ${live.port}`;
+  if (!buildIsStale(live.startedAt, deps.buildMtimeMs)) {
+    return {
+      id: 'build.stale',
+      status: 'pass',
+      detail: `the pied process serving this project${where} is running the current build`,
+    };
+  }
+
+  return {
+    id: 'build.stale',
+    status: 'fail',
+    detail:
+      `the pied process serving this project${where}, started ${live.startedAt}, booted before the ` +
+      'current build on disk — it holds its engine and plugins in memory, so it is running older code ' +
+      'than the last `npm run build` produced, and every check here that reads a plugin or a probe is ' +
+      'answering from that older code. `pied stop` and the next pied command starts a fresh one.',
+    fix: {
+      // Identical to `config.stale`: a command that changes something, automatable
+      // because `pied stop` refuses while any session is live and so cannot spend an
+      // unattended run's agents; `--force` is where paying that stays a person's call.
       command: 'pied stop',
       automatable: true,
       reason:

@@ -40,6 +40,9 @@ interface Health {
   readonly ok: boolean;
   readonly version: string;
   readonly projectDir: string;
+  // `/health` has always sent this; it went unread until a caller wanted to say
+  // "the daemon you are talking to booted before the build on disk".
+  readonly startedAt?: string;
 }
 
 async function health(host: string, port: number): Promise<Health | undefined> {
@@ -113,6 +116,7 @@ export class DaemonClient {
   readonly #projectDir: string;
   readonly #autoStart: boolean;
   #ws: WebSocket | undefined;
+  #startedAt: string | undefined;
   #nextId = 1;
   readonly #waiting = new Map<string, (m: ServerMessage) => void>();
 
@@ -150,6 +154,11 @@ export class DaemonClient {
         hint: `Run this project's daemon on another port: \`pied --port <n> daemon\`, or set "port" in its pied.config.json.`,
       });
     }
+
+    // The final `live`, after any auto-start: a daemon this call just spawned is
+    // running the current build, so its `startedAt` reads as fresh below and no
+    // notice fires — only a daemon that was already up and older does.
+    this.#startedAt = live?.startedAt;
 
     await new Promise<void>((res, rej) => {
       const ws = new WebSocket(this.#url);
@@ -201,6 +210,11 @@ export class DaemonClient {
         for (const h of this.#eventHandlers) h(msg);
       });
     });
+  }
+
+  /** When the daemon this connected to booted, or undefined if it did not say. */
+  get daemonStartedAt(): string | undefined {
+    return this.#startedAt;
   }
 
   readonly #eventHandlers: ((m: ServerMessage) => void)[] = [];

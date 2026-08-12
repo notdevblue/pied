@@ -36,7 +36,22 @@ usable in a script.
 While iterating, `npm run dev` is `tsc --build --watch` and `npm run
 build:node` skips the SPA — most of the wall clock and none of the work unless
 the SPA is what changed. Neither reaches into a process that is already
-running; see the staleness note further down.
+running: the watch recompiles the dist, and the detached daemon keeps the
+engine and plugins it booted with in memory. `npm run dev:daemon` closes that
+gap — it is `node --watch packages/cli/dist/bin.js daemon`, which restarts the
+daemon whenever a `.js` it loaded changes, so the second terminal picks up what
+the first one built. Two terminals, no new dependency; a rebuilt SPA needs
+neither, since the daemon reads it from disk per request (add `vite build
+--watch` as a third if you want the browser to reload on save). The cost is
+that every save restarts the daemon, so any in-flight agent turn dies — the
+lease survives and `#recoverAgents` re-attaches, but this is a loop for
+iterating on Pied, not for editing while a real fan-out runs; expect a burst of
+restarts across one build, and a `pied` command run mid-restart can auto-start a
+second daemon racing for the port. Outside the loop, `pied doctor`'s
+`build.stale` and a stderr line on every command are what catch a daemon left
+behind — see the staleness note further down. The watch is also the only thing
+that answers the other direction, source edited but never built, which no
+dist-against-`startedAt` check can see.
 
 `doctor` is the entry point for setting this up without a human. The loop is:
 run it, apply the fixes it lists, run it again, until `ok: true`.
@@ -391,13 +406,24 @@ packages/
   is the whole trade: a retry that left no trace would be its own blind spot.
   The diagnostic is written on *every* parse failure, retried or not, because
   "what did it actually print" has to be answerable either way.
-- **A running process does not pick up a rebuild, and now says so.** The TUI
-  watches the mtime of its own entry, and the daemon reports `startedAt` on
-  `/health`; either being older than the build on disk puts one line at the
-  bottom of the screen. It exists because the alternative cost two rounds of
-  "the feature was never added" — a long-running TUI was still drawing a header
-  that had been deleted, and the only clue was that the string no longer
-  existed in the source.
+- **A running process does not pick up a rebuild, and now says so — on every
+  surface, not just the TUI.** The TUI watches the mtime of its own entry, and
+  the daemon reports `startedAt` on `/health`; either being older than the build
+  on disk puts one line at the bottom of the screen. That signal was read only
+  there, so a person driving the daemon from the CLI rebuilt and never heard —
+  `pied doctor` now carries a `build.stale` check (a **fail** with a `pied stop`
+  fix, the `config.stale` shape for code instead of config) and every
+  daemon-talking command prints a stderr line when the daemon it reached predates
+  the newest `.js` under the packages it loads. Both go through
+  `stalebuild.ts`, which excludes `web` (the SPA is served from disk per request,
+  so a rebuilt page is never stale) and `tui`/`mcp` (other processes). Only the
+  standalone `pied doctor` fires it — the engine-internal `doctor()` knows neither
+  a port nor its own boot time, so it has no `startedAt` to compare, exactly as it
+  has none for `config.stale`. `npm run dev:daemon` makes the whole question moot
+  while iterating. It exists because the alternative cost two rounds of "the
+  feature was never added" — a long-running TUI was still drawing a header that
+  had been deleted, and the only clue was that the string no longer existed in
+  the source.
 - **`pied install` writes a launcher instead of publishing a package.** Every
   package `@pied/cli` depends on is unpublished, so `npm i -g` has nothing to
   resolve. The launcher holds an absolute path into this checkout — which means

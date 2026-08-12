@@ -1,6 +1,7 @@
 import type { DoctorReport } from '@pied/plugin-api';
 import { loadConfig } from '../config.js';
 import { openProbeRegistry } from '../plugins/detect.js';
+import { newestBuildMtime } from '../stalebuild.js';
 import { askDaemonConfig } from './daemon.js';
 import { runDoctor } from './index.js';
 
@@ -41,6 +42,10 @@ export async function runStandaloneDoctor(
     projectDir,
     ...(vcs === undefined ? {} : { vcsDetected: vcs.id }),
     ...(live === undefined ? {} : { live }),
+    // Read here, in the process launched from the checkout: the daemon may run from
+    // the same tree but this is the side that can find its dist. Paired with the
+    // daemon's `startedAt` above, it answers whether a rebuild has outrun it.
+    buildMtimeMs: newestBuildMtime(),
     configWarnings: warnings,
     searchPaths,
   });

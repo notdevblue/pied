@@ -63,6 +63,10 @@ export { runStandaloneDoctor } from './doctor/standalone.js';
 // implementation of the question is a second answer waiting to disagree with this
 // one.
 export { askDaemonConfig, type LiveConfigState } from './doctor/daemon.js';
+// The CLI and `pied doctor` both answer "is the running daemon older than the
+// build" — one on stderr per command, one as a check — so the comparison lives in
+// core rather than as two copies waiting to disagree.
+export { newestBuildMtime, buildIsStale } from './stalebuild.js';
 export { allModels, providerModels, type ProviderModels } from './models.js';
 export {
   DEFAULT_CONFIG,

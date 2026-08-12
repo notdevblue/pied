@@ -276,6 +276,60 @@ describe('doctor', () => {
     // temp directory, so there is no answer and therefore no check.
     const report = await runStandaloneDoctor(home, [FIXTURES]);
     expect(report.checks.some((c) => c.id === 'config.stale')).toBe(false);
+    expect(report.checks.some((c) => c.id === 'build.stale')).toBe(false);
+  });
+
+  it('fails when the daemon booted before the build on disk', async () => {
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      live: { staleConfigKeys: [], port: 4517, startedAt: '2026-08-11T00:00:00Z' },
+      // The build was written a day after the daemon started.
+      buildMtimeMs: Date.parse('2026-08-12T00:00:00Z'),
+    });
+    const check = report.checks.find((c) => c.id === 'build.stale');
+    // A fail and a `pied stop`, exactly like `config.stale`: the daemon is serving
+    // an old engine, and the diagnose→fix loop must not finish while it is.
+    expect(check?.status).toBe('fail');
+    expect(report.ok).toBe(false);
+    expect(check?.detail).toContain('4517');
+    expect(check?.fix?.command).toBe('pied stop');
+    expect(check?.fix?.automatable).toBe(true);
+    expect(check?.fix?.reason).toContain('--force');
+  });
+
+  it('passes when the daemon is at least as new as the build', async () => {
+    const report = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      live: { staleConfigKeys: [], port: 4517, startedAt: '2026-08-12T00:00:00Z' },
+      buildMtimeMs: Date.parse('2026-08-11T00:00:00Z'),
+    });
+    expect(report.checks.find((c) => c.id === 'build.stale')?.status).toBe('pass');
+  });
+
+  it('is absent when the build mtime or the daemon start time is unknown', async () => {
+    // No `buildMtimeMs`: the caller could not read the build, so silence — never a
+    // pass from a freshness nobody verified. This is also the engine-internal path,
+    // which passes neither a start time nor a build mtime.
+    const noBuild = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      live: { staleConfigKeys: [], port: 4517, startedAt: '2026-08-11T00:00:00Z' },
+    });
+    expect(noBuild.checks.some((c) => c.id === 'build.stale')).toBe(false);
+
+    const noStart = await runDoctor({
+      registry: await registryWithFixtures(),
+      config: DEFAULT_CONFIG,
+      projectDir: home,
+      live: { staleConfigKeys: [] },
+      buildMtimeMs: Date.parse('2026-08-12T00:00:00Z'),
+    });
+    expect(noStart.checks.some((c) => c.id === 'build.stale')).toBe(false);
   });
 
   /**
