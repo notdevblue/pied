@@ -49,6 +49,12 @@ interface Config {
    * wrapper lands in the slot's client. Unset = native submit.
    */
   readonly publishCommand?: string;
+  /**
+   * Description for the changelist each agent works in, with `{task}` replaced.
+   * Defaults to `pied: {task}`. A project whose submit path expects a tagged
+   * first line (an author tag, a marker) sets it here.
+   */
+  readonly changelistDescription?: string;
   /** A depot big enough to need a pool is a depot whose sync outlasts any fixed guess. */
   readonly syncTimeoutMs: number;
   readonly submitTimeoutMs: number;
@@ -70,6 +76,9 @@ function readConfig(host: PluginHostApi): Config {
     ...(str('clientTemplate') === undefined ? {} : { clientTemplate: str('clientTemplate')! }),
     ...(str('clientPrefix') === undefined ? {} : { clientPrefix: str('clientPrefix')! }),
     ...(str('publishCommand') === undefined ? {} : { publishCommand: str('publishCommand')! }),
+    ...(str('changelistDescription') === undefined
+      ? {}
+      : { changelistDescription: str('changelistDescription')! }),
     syncTimeoutMs: ms('syncTimeoutMs', DEFAULT_SYNC_TIMEOUT_MS),
     submitTimeoutMs: ms('submitTimeoutMs', DEFAULT_SUBMIT_TIMEOUT_MS),
   };
@@ -288,10 +297,15 @@ class P4PoolProvider implements WorkspaceProvider {
   async #createChangelist(root: string, taskId: string): Promise<string> {
     const spec = await p4(root, ['change', '-o']);
     if (spec.code !== 0) throw new Error(`p4 change -o failed: ${spec.stderr.trim()}`);
-    const text = spec.stdout.replace(
-      /^Description:\n(\t.*\n)*/m,
-      `Description:\n\tpied: ${taskId}\n`,
+    const description = (this.#config.changelistDescription ?? 'pied: {task}').replaceAll(
+      '{task}',
+      taskId,
     );
+    const indented = description
+      .split('\n')
+      .map((line) => `\t${line}`)
+      .join('\n');
+    const text = spec.stdout.replace(/^Description:\n(\t.*\n)*/m, `Description:\n${indented}\n`);
     const created = await p4Input(root, ['change', '-i'], text);
     const m = /Change (\d+) created/.exec(created.stdout);
     if (!m?.[1]) {

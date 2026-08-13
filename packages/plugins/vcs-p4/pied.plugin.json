@@ -25,6 +25,10 @@
         "type": "string",
         "description": "Run this instead of `p4 submit` to publish, with {changelist}/{client}/{root} substituted and the slot's p4 environment injected. For a gated submit (e.g. a shelve-and-verify wrapper). Unset = native `p4 submit`."
       },
+      "changelistDescription": {
+        "type": "string",
+        "description": "Description for each agent's changelist, with {task} replaced. Defaults to `pied: {task}`. Set it when the submit path expects a tagged first line (an author tag, an auto-submit marker)."
+      },
       "clientPrefix": {
         "type": "string",
         "description": "Prefix for generated client names. Defaults to your p4 user name."
