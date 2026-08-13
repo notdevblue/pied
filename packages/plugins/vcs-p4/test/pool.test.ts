@@ -174,8 +174,9 @@ describe('pool', () => {
     await p.release(ws, 'discarded');
 
     const issued = calls.map((c) => c.args.join(' '));
-    expect(issued.some((a) => a.startsWith('revert -c 506'))).toBe(true);
-    expect(issued.some((a) => a === 'change -d 506')).toBe(true);
+    // Each slot call names its client with `-c`, so match within the command.
+    expect(issued.some((a) => a.includes('revert -c 506'))).toBe(true);
+    expect(issued.some((a) => a.includes('change -d 506'))).toBe(true);
     expect(await p.capacity()).toEqual({ available: 1, total: 1 });
   });
 

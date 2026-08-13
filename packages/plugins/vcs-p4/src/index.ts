@@ -173,11 +173,11 @@ class P4PoolProvider implements WorkspaceProvider {
       const created = await this.#createClient(client, root);
       if (!created.ok) return fail(`client ${client}`, created.detail);
 
-      // The .p4config is the whole trick: every p4 command run inside this root
-      // picks up this client, including the ones the agent runs itself.
+      // The .p4config names the client for an agent's own p4 commands, which run
+      // from a shell that reads it. Pied's own calls name the client explicitly.
       writeFileSync(join(root, '.p4config'), `P4CLIENT=${client}\n`, 'utf8');
 
-      const sync = await p4(root, ['sync'], this.#config.syncTimeoutMs);
+      const sync = await this.#p4c(root, client, ['sync'], this.#config.syncTimeoutMs);
       if (sync.code !== 0 && !/up-to-date/i.test(sync.stderr)) {
         return fail(`sync ${client}`, sync.stderr.trim() || sync.stdout.trim());
       }
@@ -225,8 +225,30 @@ class P4PoolProvider implements WorkspaceProvider {
 
   async #streamOf(client: string): Promise<string | undefined> {
     const r = await p4(this.#project, ['-ztag', 'client', '-o', client]);
-    const s = parseTagged(r.stdout)[0]?.['Stream'];
-    return s !== undefined && s.length > 0 ? s : undefined;
+    // `p4 -ztag client -o` splits into more than one record when a field like
+    // Description is empty, and Stream is not in the first, so scan all of them.
+    for (const rec of parseTagged(r.stdout)) {
+      const s = rec['Stream'];
+      if (s !== undefined && s.length > 0) return s;
+    }
+    return undefined;
+  }
+
+  /**
+   * A slot p4 call, with the slot's client named on the command line.
+   *
+   * The `.p4config` in a slot root selects the client only when a spawned `p4`
+   * actually reads it — and it does not when the machine's P4CONFIG resolves to
+   * an absolute path, which p4 then reads regardless of where the command runs.
+   * The command-line `-c` is the one selector nothing overrides, so every call
+   * that must land in a slot's own client goes through here.
+   */
+  #p4c(root: string, client: string, args: readonly string[], timeoutMs?: number) {
+    return p4(root, ['-c', client, ...args], timeoutMs);
+  }
+
+  #p4cInput(root: string, client: string, args: readonly string[], input: string) {
+    return p4Input(root, ['-c', client, ...args], input);
   }
 
   // --------------------------------------------------------------- lifecycle
@@ -266,12 +288,13 @@ class P4PoolProvider implements WorkspaceProvider {
       );
     }
 
-    const sync = await p4(root, ['sync'], this.#config.syncTimeoutMs);
+    const client = await this.#clientName(index);
+    const sync = await this.#p4c(root, client, ['sync'], this.#config.syncTimeoutMs);
     if (sync.code !== 0 && !/up-to-date/i.test(sync.stderr)) {
       throw new Error(`p4 sync failed for slot ${index + 1}: ${sync.stderr.trim()}`);
     }
 
-    const changelist = await this.#createChangelist(root, taskId);
+    const changelist = await this.#createChangelist(root, client, taskId);
     this.#leases.claim(String(index), {
       taskId,
       changelist,
@@ -294,8 +317,8 @@ class P4PoolProvider implements WorkspaceProvider {
     };
   }
 
-  async #createChangelist(root: string, taskId: string): Promise<string> {
-    const spec = await p4(root, ['change', '-o']);
+  async #createChangelist(root: string, client: string, taskId: string): Promise<string> {
+    const spec = await this.#p4c(root, client, ['change', '-o']);
     if (spec.code !== 0) throw new Error(`p4 change -o failed: ${spec.stderr.trim()}`);
     const description = (this.#config.changelistDescription ?? 'pied: {task}').replaceAll(
       '{task}',
@@ -306,7 +329,7 @@ class P4PoolProvider implements WorkspaceProvider {
       .map((line) => `\t${line}`)
       .join('\n');
     const text = spec.stdout.replace(/^Description:\n(\t.*\n)*/m, `Description:\n${indented}\n`);
-    const created = await p4Input(root, ['change', '-i'], text);
+    const created = await this.#p4cInput(root, client, ['change', '-i'], text);
     const m = /Change (\d+) created/.exec(created.stdout);
     if (!m?.[1]) {
       throw new Error(`could not create a changelist: ${created.stderr.trim() || created.stdout.trim()}`);
@@ -317,7 +340,7 @@ class P4PoolProvider implements WorkspaceProvider {
   async changedFiles(ws: Workspace): Promise<readonly string[]> {
     const cl = ws.handle['changelist'];
     if (!cl) return [];
-    const opened = await p4(ws.root, ['-ztag', 'opened', '-c', cl]);
+    const opened = await this.#p4c(ws.root, ws.id, ['-ztag', 'opened', '-c', cl]);
     if (opened.code !== 0) return [];
     const root = resolve(ws.root);
     return openedLocalPaths(opened.stdout).map((abs) => {
@@ -333,9 +356,9 @@ class P4PoolProvider implements WorkspaceProvider {
     // they are listed separately rather than silently omitted from the review.
     const args = ['diff', '-du', '-c', cl];
     if (file) args.push(join(ws.root, file));
-    const r = await p4(ws.root, args);
+    const r = await this.#p4c(ws.root, ws.id, args);
 
-    const opened = await p4(ws.root, ['-ztag', 'opened', '-c', cl]);
+    const opened = await this.#p4c(ws.root, ws.id, ['-ztag', 'opened', '-c', cl]);
     const adds = parseTagged(opened.stdout)
       .filter((rec) => rec['action'] === 'add')
       .map((rec) => rec['clientFile'] ?? '')
@@ -349,15 +372,15 @@ class P4PoolProvider implements WorkspaceProvider {
   }
 
   async syncLatest(ws: Workspace): Promise<{ conflicts: readonly string[] }> {
-    const sync = await p4(ws.root, ['sync'], this.#config.syncTimeoutMs);
+    const sync = await this.#p4c(ws.root, ws.id, ['sync'], this.#config.syncTimeoutMs);
     if (sync.code !== 0 && !/up-to-date/i.test(sync.stderr)) {
       throw new Error(sync.stderr.trim() || 'p4 sync failed');
     }
     const cl = ws.handle['changelist'];
     if (!cl) return { conflicts: [] };
 
-    await p4(ws.root, ['resolve', '-am', '-c', cl]);
-    const remaining = await p4(ws.root, ['-ztag', 'resolve', '-n', '-c', cl]);
+    await this.#p4c(ws.root, ws.id, ['resolve', '-am', '-c', cl]);
+    const remaining = await this.#p4c(ws.root, ws.id, ['-ztag', 'resolve', '-n', '-c', cl]);
     // `p4 resolve -n` exits non-zero when there is nothing left to resolve,
     // which is the success case here.
     if (remaining.code !== 0) return { conflicts: [] };
@@ -388,7 +411,7 @@ class P4PoolProvider implements WorkspaceProvider {
   }
 
   async #publishNative(ws: Workspace, cl: string): Promise<PublishResult> {
-    const submit = await p4(ws.root, ['submit', '-c', cl], this.#config.submitTimeoutMs);
+    const submit = await this.#p4c(ws.root, ws.id, ['submit', '-c', cl], this.#config.submitTimeoutMs);
     if (submit.code !== 0) {
       return { ok: false, detail: submit.stderr.trim() || submit.stdout.trim() || 'p4 submit failed' };
     }
@@ -459,7 +482,7 @@ class P4PoolProvider implements WorkspaceProvider {
       // publish() records the renumbered CL into the lease; verify that one.
       const submittedCl =
         (slot !== undefined ? this.#leases.read()[slot]?.changelist : undefined) ?? cl;
-      const described = await p4(ws.root, ['-ztag', 'describe', '-s', submittedCl]);
+      const described = await this.#p4c(ws.root, ws.id, ['-ztag', 'describe', '-s', submittedCl]);
       const status = parseTagged(described.stdout)[0]?.['status'];
       if (status !== 'submitted') {
         throw new Error(
@@ -470,8 +493,8 @@ class P4PoolProvider implements WorkspaceProvider {
     }
 
     if (reason === 'discarded' && cl) {
-      await p4(ws.root, ['revert', '-c', cl, '//...']);
-      await p4(ws.root, ['change', '-d', cl]);
+      await this.#p4c(ws.root, ws.id, ['revert', '-c', cl, '//...']);
+      await this.#p4c(ws.root, ws.id, ['change', '-d', cl]);
     }
 
     if (slot !== undefined) {
