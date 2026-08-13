@@ -13,7 +13,15 @@ import {
   type WorkspaceProvider,
 } from '@pied/plugin-api';
 import { LeaseStore } from './leases.js';
-import { openedLocalPaths, p4, p4Input, parseTagged, slotName, unresolvedPaths } from './p4.js';
+import {
+  openedLocalPaths,
+  p4,
+  p4Input,
+  parseTagged,
+  runCommand,
+  slotName,
+  unresolvedPaths,
+} from './p4.js';
 
 /**
  * Perforce workspace isolation through a reusable client pool.
@@ -35,6 +43,12 @@ interface Config {
   readonly poolSize: number;
   readonly clientTemplate?: string;
   readonly clientPrefix?: string;
+  /**
+   * Run this instead of native `p4 submit` to publish a slot's changelist.
+   * The slot's `P4CLIENT` is injected and `P4CONFIG` neutralised so an external
+   * wrapper lands in the slot's client. Unset = native submit.
+   */
+  readonly publishCommand?: string;
   /** A depot big enough to need a pool is a depot whose sync outlasts any fixed guess. */
   readonly syncTimeoutMs: number;
   readonly submitTimeoutMs: number;
@@ -55,6 +69,7 @@ function readConfig(host: PluginHostApi): Config {
     poolSize: Math.max(1, Math.min(32, size)),
     ...(str('clientTemplate') === undefined ? {} : { clientTemplate: str('clientTemplate')! }),
     ...(str('clientPrefix') === undefined ? {} : { clientPrefix: str('clientPrefix')! }),
+    ...(str('publishCommand') === undefined ? {} : { publishCommand: str('publishCommand')! }),
     syncTimeoutMs: ms('syncTimeoutMs', DEFAULT_SYNC_TIMEOUT_MS),
     submitTimeoutMs: ms('submitTimeoutMs', DEFAULT_SUBMIT_TIMEOUT_MS),
   };
@@ -84,9 +99,27 @@ class P4PoolProvider implements WorkspaceProvider {
     return parseTagged(r.stdout)[0]?.['userName'] ?? 'user';
   }
 
+  /** The client the project itself is checked out in — the pool mirrors it. */
+  async #currentClient(): Promise<string> {
+    const r = await p4(this.#project, ['-ztag', 'info']);
+    return parseTagged(r.stdout)[0]?.['clientName'] ?? (await this.#user());
+  }
+
+  /**
+   * What each slot's client is copied from and named after.
+   *
+   * Defaulting to the current client is what makes the pool follow the shop's
+   * naming (`<user>_<host>_<project>_<stream>` becomes `..._pied_NN`) and carry
+   * the working stream — a bare `p4 client -o` would give a nameless default view
+   * and a pool nobody can identify among a shared account's clients.
+   */
+  async #baseClient(): Promise<string> {
+    return this.#config.clientTemplate ?? (await this.#currentClient());
+  }
+
   async #clientName(index: number): Promise<string> {
-    const prefix = this.#config.clientPrefix ?? (await this.#user());
-    return slotName(prefix, index);
+    const base = this.#config.clientPrefix ?? (await this.#baseClient());
+    return slotName(base, index);
   }
 
   // ------------------------------------------------------------------ setup
@@ -124,11 +157,12 @@ class P4PoolProvider implements WorkspaceProvider {
       const root = this.#slotRoot(i);
       mkdirSync(root, { recursive: true });
 
-      const exists = (await p4(this.#project, ['clients', '-e', client])).stdout.includes(client);
-      if (!exists) {
-        const created = await this.#createClient(client, root);
-        if (!created.ok) return fail(`client ${client}`, created.detail);
-      }
+      // Converge, not skip: an existing client may carry a stale root or the
+      // wrong (default) view from an earlier setup, and re-running is how a user
+      // fixes that. `client -i` creates or updates, so this is idempotent in the
+      // sense the setup contract means — it lands on the intended spec.
+      const created = await this.#createClient(client, root);
+      if (!created.ok) return fail(`client ${client}`, created.detail);
 
       // The .p4config is the whole trick: every p4 command run inside this root
       // picks up this client, including the ones the agent runs itself.
@@ -145,26 +179,45 @@ class P4PoolProvider implements WorkspaceProvider {
   }
 
   async #createClient(client: string, root: string): Promise<{ ok: boolean; detail: string }> {
-    const template = this.#config.clientTemplate;
-    const spec = await p4(
-      this.#project,
-      template ? ['client', '-o', '-t', template, client] : ['client', '-o', client],
-    );
-    if (spec.code !== 0) return { ok: false, detail: spec.stderr.trim() || 'p4 client -o failed' };
+    const template = await this.#baseClient();
+    const stream = await this.#streamOf(template);
 
-    // Rewrite Root, and rewrite the view's client side to this client's name —
-    // a template's view still names the template client.
-    const templateName = template ?? client;
+    if (stream) {
+      // A stream client's view is server-computed. Name it, root it, set the
+      // stream, and drop the View — handing `client -i` a manual View on a stream
+      // client is rejected, and the default view would map the wrong depot.
+      const spec = await p4(this.#project, ['client', '-o', client]);
+      if (spec.code !== 0) return { ok: false, detail: spec.stderr.trim() || 'p4 client -o failed' };
+      const body = spec.stdout
+        .replace(/\nView:[\s\S]*$/, '\n')
+        .replace(/^Stream:.*\n/m, '')
+        .replace(/^Root:.*$/m, `Root:\t${root}`);
+      const text = `${body}Stream:\t${stream}\n`;
+      const applied = await p4Input(this.#project, ['client', '-i'], text);
+      return applied.code === 0
+        ? { ok: true, detail: `stream client on ${stream}` }
+        : { ok: false, detail: applied.stderr.trim() || 'p4 client -i failed' };
+    }
+
+    // Classic client: copy the template's view and repoint its client side.
+    const spec = await p4(this.#project, ['client', '-o', '-t', template, client]);
+    if (spec.code !== 0) return { ok: false, detail: spec.stderr.trim() || 'p4 client -o failed' };
     const text = spec.stdout
       .split('\n')
       .map((line) => (/^Root:/.test(line) ? `Root:\t${root}` : line))
       .join('\n')
-      .replaceAll(`//${templateName}/`, `//${client}/`);
+      .replaceAll(`//${template}/`, `//${client}/`);
 
     const applied = await p4Input(this.#project, ['client', '-i'], text);
     return applied.code === 0
       ? { ok: true, detail: 'created' }
       : { ok: false, detail: applied.stderr.trim() || 'p4 client -i failed' };
+  }
+
+  async #streamOf(client: string): Promise<string | undefined> {
+    const r = await p4(this.#project, ['-ztag', 'client', '-o', client]);
+    const s = parseTagged(r.stdout)[0]?.['Stream'];
+    return s !== undefined && s.length > 0 ? s : undefined;
   }
 
   // --------------------------------------------------------------- lifecycle
@@ -301,10 +354,29 @@ class P4PoolProvider implements WorkspaceProvider {
     const cl = ws.handle['changelist'];
     if (!cl) return { ok: false, detail: 'this workspace has no changelist to submit' };
 
+    const result = this.#config.publishCommand
+      ? await this.#publishViaCommand(ws, cl)
+      : await this.#publishNative(ws, cl);
+
+    // A submit renumbers the changelist on a busy depot, so what reached the
+    // depot is not the number the lease holds. Record the real one, or
+    // `release('published')` verifies a change that no longer exists as pending
+    // and refuses to free the slot. Publishing changes HOW, never the
+    // postcondition `release` checks — this keeps that postcondition reachable.
+    if (result.ok && result.ref && result.ref !== cl) {
+      const slot = ws.handle['slot'];
+      if (slot !== undefined) {
+        const lease = this.#leases.read()[slot];
+        if (lease) this.#leases.claim(slot, { ...lease, changelist: result.ref });
+      }
+    }
+    return result;
+  }
+
+  async #publishNative(ws: Workspace, cl: string): Promise<PublishResult> {
     const submit = await p4(ws.root, ['submit', '-c', cl], this.#config.submitTimeoutMs);
     if (submit.code !== 0) {
-      const detail = submit.stderr.trim() || submit.stdout.trim() || 'p4 submit failed';
-      return { ok: false, detail };
+      return { ok: false, detail: submit.stderr.trim() || submit.stdout.trim() || 'p4 submit failed' };
     }
     const m = /Change (\d+) submitted/.exec(submit.stdout);
     return {
@@ -312,6 +384,49 @@ class P4PoolProvider implements WorkspaceProvider {
       ...(m?.[1] === undefined ? {} : { ref: m[1] }),
       detail: `submitted change ${m?.[1] ?? cl}`,
     };
+  }
+
+  async #publishViaCommand(ws: Workspace, cl: string): Promise<PublishResult> {
+    const command = this.#config
+      .publishCommand!.replaceAll('{changelist}', cl)
+      .replaceAll('{client}', ws.id)
+      .replaceAll('{root}', ws.root);
+    const env = await this.#slotEnv(ws.root, ws.id);
+    const r = await runCommand(command, {
+      cwd: ws.root,
+      env,
+      timeoutMs: this.#config.submitTimeoutMs,
+      onLine: (line) => this.#host.logger.info(`publish ${ws.id}: ${line}`),
+    });
+    if (r.code !== 0) {
+      return { ok: false, detail: (r.stderr.trim() || r.stdout.trim() || 'publish command failed').slice(-800) };
+    }
+    // The command may have renumbered on submit; ask the depot what landed
+    // rather than parsing an arbitrary tool's stdout.
+    const ref = (await this.#latestSubmitted(ws.id)) ?? cl;
+    return { ok: true, ref, detail: `published change ${ref}` };
+  }
+
+  /**
+   * The p4 environment a `publishCommand` runs in: the slot's client, and a
+   * P4CONFIG filename that matches nothing so a `.p4config` above the command's
+   * own working directory cannot override the client back to the user's own.
+   */
+  async #slotEnv(cwd: string, client: string): Promise<NodeJS.ProcessEnv> {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    const set = await p4(cwd, ['set']);
+    for (const line of set.stdout.split('\n')) {
+      const m = /^(P4PORT|P4USER|P4CHARSET)=(\S+)/.exec(line.trim());
+      if (m?.[1] !== undefined && m[2] !== undefined) env[m[1]] = m[2];
+    }
+    env['P4CLIENT'] = client;
+    env['P4CONFIG'] = 'pied-no-p4config';
+    return env;
+  }
+
+  async #latestSubmitted(client: string): Promise<string | undefined> {
+    const r = await p4(this.#project, ['-ztag', 'changes', '-s', 'submitted', '-m1', '-c', client]);
+    return parseTagged(r.stdout)[0]?.['change'];
   }
 
   /**
@@ -327,11 +442,14 @@ class P4PoolProvider implements WorkspaceProvider {
     const cl = ws.handle['changelist'];
 
     if (reason === 'published' && cl) {
-      const described = await p4(ws.root, ['-ztag', 'describe', '-s', cl]);
+      // publish() records the renumbered CL into the lease; verify that one.
+      const submittedCl =
+        (slot !== undefined ? this.#leases.read()[slot]?.changelist : undefined) ?? cl;
+      const described = await p4(ws.root, ['-ztag', 'describe', '-s', submittedCl]);
       const status = parseTagged(described.stdout)[0]?.['status'];
       if (status !== 'submitted') {
         throw new Error(
-          `refusing to release ${ws.id} as published: change ${cl} is "${status ?? 'unknown'}", not submitted. ` +
+          `refusing to release ${ws.id} as published: change ${submittedCl} is "${status ?? 'unknown'}", not submitted. ` +
             `Use reason "discarded" to throw the work away deliberately.`,
         );
       }
@@ -424,6 +542,44 @@ class P4PoolProvider implements WorkspaceProvider {
       status: 'pass',
       detail: `${this.#config.poolSize - used} of ${this.#config.poolSize} workspaces free`,
     });
+
+    // A slot not on the project's stream is a pool that looks provisioned and
+    // builds nothing — the empty-default-view trap a bare setup falls into.
+    const projectStream = await this.#streamOf(await this.#currentClient());
+    if (projectStream !== undefined) {
+      for (let i = 0; i < this.#config.poolSize; i++) {
+        const slotStream = await this.#streamOf(await this.#clientName(i));
+        if (slotStream !== projectStream) {
+          issues.push({
+            id: 'vcs.p4.pool.stream',
+            status: 'warn',
+            detail: `slot ${i + 1} is on "${slotStream ?? 'no stream'}", not the project stream ${projectStream}`,
+            fix: {
+              command: 'pied vcs setup',
+              automatable: false,
+              reason: 'Reprovisioning re-syncs each slot, which on a game depot is gigabytes.',
+            },
+          });
+        }
+      }
+    }
+
+    if (this.#config.publishCommand !== undefined) {
+      const first = this.#config.publishCommand.trim().split(/\s+/)[0] ?? '';
+      if (/[\\/]/.test(first) && !existsSync(resolve(this.#project, first))) {
+        issues.push({
+          id: 'vcs.p4.publishCommand',
+          status: 'warn',
+          detail: `publishCommand points at "${first}", which does not exist under the project; publish will fail at approval`,
+          fix: {
+            command: 'pied config set plugins.p4.publishCommand <path to your submit wrapper>',
+            automatable: false,
+            reason: 'Only the user knows the right submit wrapper for this project.',
+          },
+        });
+      }
+    }
+
     return { available: true, issues };
   }
 }

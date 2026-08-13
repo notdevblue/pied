@@ -21,6 +21,10 @@
       "worktreeRoot": {
         "type": "string",
         "description": "Directory holding one worktree per agent. Defaults to PIED_HOME/plugin-data/git/worktrees. Change it only with no agent holding a workspace — a moved root cannot be re-acquired."
+      },
+      "publishCommand": {
+        "type": "string",
+        "description": "Run this instead of `git push` to publish the committed branch, with {branch}/{remote}/{root}/{sha} substituted. For a CI-gated push or a review-opening script. It must still leave the branch on the remote. Unset = native push."
       }
     }
   }

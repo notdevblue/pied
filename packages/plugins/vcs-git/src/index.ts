@@ -10,7 +10,7 @@ import {
   type WorkspaceCapacity,
   type WorkspaceProvider,
 } from '@pied/plugin-api';
-import { git, gitOk, gitOut } from './git.js';
+import { git, gitOk, gitOut, runCommand } from './git.js';
 import { ensurePrePushHook, type HookState } from './hooks.js';
 
 /**
@@ -83,12 +83,17 @@ class GitWorkspaceProvider implements WorkspaceProvider {
   readonly #remote: string;
   readonly #prefix: string;
   readonly #root: string;
+  readonly #publishCommand: string | undefined;
 
   constructor(host: PluginHostApi) {
     this.#host = host;
     this.#remote = typeof host.config['remote'] === 'string' ? host.config['remote'] : 'origin';
     this.#prefix =
       typeof host.config['branchPrefix'] === 'string' ? host.config['branchPrefix'] : 'pied/';
+    this.#publishCommand =
+      typeof host.config['publishCommand'] === 'string' && host.config['publishCommand'].length > 0
+        ? host.config['publishCommand']
+        : undefined;
     const configured = host.config['worktreeRoot'];
     // resolve() rather than the raw value: a relative path in pied.config.json
     // would otherwise land wherever the daemon happened to be started from.
@@ -360,14 +365,34 @@ class GitWorkspaceProvider implements WorkspaceProvider {
       }
     }
 
+    const sha = (await git(ws.root, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    // A configured command replaces `git push` — a CI-gated push, or a script
+    // that opens a review. It changes HOW the branch lands, not the postcondition
+    // `release('published')` checks: the branch must still exist on the remote.
+    if (this.#publishCommand !== undefined) {
+      const command = this.#publishCommand
+        .replaceAll('{branch}', branch)
+        .replaceAll('{remote}', remote)
+        .replaceAll('{root}', ws.root)
+        .replaceAll('{sha}', sha);
+      const r = await runCommand(command, {
+        cwd: ws.root,
+        onLine: (line) => this.#host.logger.info(`publish ${branch}: ${line}`),
+      });
+      if (r.code !== 0) {
+        return { ok: false, detail: (r.stderr.trim() || r.stdout.trim() || 'publish command failed').slice(-800) };
+      }
+      return { ok: true, ref: sha, detail: `published ${branch} via publishCommand` };
+    }
+
     const push = await git(ws.root, ['push', '-u', remote, `HEAD:refs/heads/${branch}`]);
     if (push.code !== 0) {
       return { ok: false, detail: push.stderr.trim() || push.stdout.trim() || 'push failed' };
     }
-    const sha = await git(ws.root, ['rev-parse', 'HEAD']);
     return {
       ok: true,
-      ref: sha.stdout.trim(),
+      ref: sha,
       detail: `pushed ${branch} to ${remote}`,
     };
   }

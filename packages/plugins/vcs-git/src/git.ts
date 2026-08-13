@@ -1,9 +1,58 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 
 export interface GitResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+}
+
+export interface RunOptions {
+  readonly cwd: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  /** Called per non-empty stdout line, so a long publish can report progress. */
+  readonly onLine?: (line: string) => void;
+}
+
+/**
+ * Run an arbitrary shell command for a configured `publishCommand`.
+ *
+ * `shell: true` so a script or a `gh`/`git push` pipeline runs as written, and a
+ * non-zero exit is returned rather than thrown — the caller turns it into a
+ * `PublishResult`.
+ */
+export function runCommand(command: string, opts: RunOptions): Promise<GitResult> {
+  return new Promise((resolve) => {
+    const child = spawn(command, {
+      shell: true,
+      cwd: opts.cwd,
+      ...(opts.env === undefined ? {} : { env: opts.env }),
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer =
+      opts.timeoutMs && opts.timeoutMs > 0 ? setTimeout(() => child.kill(), opts.timeoutMs) : undefined;
+    child.stdout.on('data', (d: Buffer) => {
+      const s = d.toString();
+      stdout += s;
+      if (opts.onLine) {
+        for (const line of s.split('\n')) {
+          const trimmed = line.replace(/\r$/, '').trimEnd();
+          if (trimmed.length > 0) opts.onLine(trimmed);
+        }
+      }
+    });
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    child.on('error', (err) => {
+      if (timer) clearTimeout(timer);
+      resolve({ code: 1, stdout, stderr: `${stderr}${String(err)}` });
+    });
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+  });
 }
 
 /**

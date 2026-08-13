@@ -19,7 +19,11 @@
       },
       "clientTemplate": {
         "type": "string",
-        "description": "Existing client to copy the View from. Without it the pool clients get your default view."
+        "description": "Existing client to clone (stream/view and name base). Defaults to the client you are currently in, so the pool mirrors your working stream and follows its naming."
+      },
+      "publishCommand": {
+        "type": "string",
+        "description": "Run this instead of `p4 submit` to publish, with {changelist}/{client}/{root} substituted and the slot's p4 environment injected. For a gated submit (e.g. a shelve-and-verify wrapper). Unset = native `p4 submit`."
       },
       "clientPrefix": {
         "type": "string",

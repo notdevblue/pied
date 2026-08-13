@@ -108,3 +108,55 @@ export function unresolvedPaths(taggedStdout: string): string[] {
 export function slotName(base: string, index: number): string {
   return `${base}_pied_${String(index + 1).padStart(2, '0')}`;
 }
+
+export interface RunOptions {
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  /** Called per non-empty stdout line, so a long publish can report progress. */
+  readonly onLine?: (line: string) => void;
+}
+
+/**
+ * Run an arbitrary shell command for a configured `publishCommand`.
+ *
+ * `shell: true` so a `.bat`/`.cmd` wrapper runs on Windows, and `env` is passed
+ * whole — the p4 plugin injects the slot's `P4CLIENT` and neutralises
+ * `P4CONFIG` there so the command lands in the slot's client even when its own
+ * tooling runs p4 from a different directory.
+ */
+export function runCommand(command: string, opts: RunOptions): Promise<P4Result> {
+  return new Promise((resolve) => {
+    const child = spawn(command, {
+      shell: true,
+      cwd: opts.cwd,
+      env: opts.env,
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer =
+      opts.timeoutMs && opts.timeoutMs > 0
+        ? setTimeout(() => child.kill(), opts.timeoutMs)
+        : undefined;
+    child.stdout.on('data', (d: Buffer) => {
+      const s = d.toString();
+      stdout += s;
+      if (opts.onLine) {
+        for (const line of s.split('\n')) {
+          const trimmed = line.replace(/\r$/, '').trimEnd();
+          if (trimmed.length > 0) opts.onLine(trimmed);
+        }
+      }
+    });
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    child.on('error', (err) => {
+      if (timer) clearTimeout(timer);
+      resolve({ code: 1, stdout, stderr: `${stderr}${String(err)}` });
+    });
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+  });
+}
