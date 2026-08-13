@@ -602,12 +602,14 @@ class P4PoolProvider implements WorkspaceProvider {
     }
 
     if (this.#config.publishCommand !== undefined) {
+      // publishCommand runs with the slot root as its cwd, so a relative path
+      // resolves against the synced tree there — not the pied project dir.
       const first = this.#config.publishCommand.trim().split(/\s+/)[0] ?? '';
-      if (/[\\/]/.test(first) && !existsSync(resolve(this.#project, first))) {
+      if (/[\\/]/.test(first) && !existsSync(resolve(this.#slotRoot(0), first))) {
         issues.push({
           id: 'vcs.p4.publishCommand',
           status: 'warn',
-          detail: `publishCommand points at "${first}", which does not exist under the project; publish will fail at approval`,
+          detail: `publishCommand points at "${first}", which is not in a slot's tree; publish will fail at approval`,
           fix: {
             command: 'pied config set plugins.p4.publishCommand <path to your submit wrapper>',
             automatable: false,
